@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fafaf8">
+  <meta name="description" content="Cold gravitational structure formation in a periodic, expanding two-dimensional universe.">
+  <title>Cosmic web</title>
+  <script>
+    // Apply the URL-selected theme before the first paint.
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const dark = params.has("dark") || params.has("dark.");
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      document.querySelector('meta[name="theme-color"]').content = dark ? "#080b10" : "#fafaf8";
+    })();
+  </script>
+  <style>
+    :root { color-scheme: light; --background: #fafaf8; --foreground: #060809;
+      --track: #7c7c78; --thumb: #282826; --focus: #a0a09a;
+      background: var(--background); color: var(--foreground); }
+    :root[data-theme="dark"] { color-scheme: dark; --background: #080b10;
+      --foreground: #edf1f7; --track: #777f8e; --thumb: #d9dfe8; --focus: #a3b0c2; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+    body { display: grid; place-items: center; }
+    canvas { display: block; width: 100vw; height: 100dvh; outline: none; touch-action: none; }
+    .timeline { position: fixed; bottom: max(19px, env(safe-area-inset-bottom)); left: 50%;
+      width: min(240px, 34vw); height: 24px; transform: translateX(-50%); opacity: 0;
+      transition: opacity .35s; }
+    body.awake .timeline, .timeline:focus-within { opacity: .5; }
+    input { appearance: none; -webkit-appearance: none; width: 100%; height: 24px;
+      background: transparent; cursor: ew-resize; margin: 0; outline: none; }
+    input::-webkit-slider-runnable-track { height: 1px; background: var(--track); }
+    input::-moz-range-track { height: 1px; background: var(--track); }
+    input::-webkit-slider-thumb { appearance: none; -webkit-appearance: none;
+      width: 5px; height: 5px; border-radius: 50%; background: var(--thumb); margin-top: -2px; }
+    input::-moz-range-thumb { width: 5px; height: 5px; border: 0; border-radius: 50%; background: var(--thumb); }
+    input:focus-visible { outline: 1px solid var(--focus); outline-offset: 4px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+    #error { max-width: 34em; padding: 2em; font: 16px/1.6 system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <canvas id="universe" tabindex="0" aria-label="Cosmic web formation. Click or press Space to pause. R restarts. N generates a new universe." aria-describedby="instructions"></canvas>
+  <p id="instructions" class="sr-only">A two-dimensional cold dark matter simulation from scale factor 0.02 to 1. Space pauses or resumes. R restarts the same realization. N draws new Gaussian initial conditions. Left and right arrows scrub. A timeline appears when the pointer moves.</p>
+  <div class="timeline"><input id="time" type="range" min="0" max="1" step="0.0001" value="0" aria-label="Simulation time" aria-valuetext="Scale factor 0.020"></div>
+  <p id="error" hidden></p>
+
+  <script id="physics" type="text/plain">
+"use strict";
+
+const TAU = 2 * Math.PI;
+const DEFAULTS = Object.freeze({
+  mesh: 256, particles: 128, seed: 718291,
+  aStart: 0.02, aEnd: 1, omegaM: 0.3,
+  sigma: 3.2, turnover: 5, cutoff: 42,
+  softening: 0.65, maxDLogA: 0.008, maxCellDrift: 0.3,
+  snapshots: 241
+});
+
+function randomGenerator(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state += 0x6D2B79F5;
+    let t = state;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function gaussianGenerator(seed) {
+  const random = randomGenerator(seed);
+  let spare = null;
+  return () => {
+    if (spare !== null) { const value = spare; spare = null; return value; }
+    const radius = Math.sqrt(-2 * Math.log(1 - random()));
+    const angle = TAU * random();
+    spare = radius * Math.sin(angle);
+    return radius * Math.cos(angle);
+  };
+}
+
+class FFT {
+  constructor(n) {
+    if (n < 4 || (n & (n - 1))) throw new Error("The force mesh must be a power of two.");
+    this.n = n;
+    this.reverse = new Uint32Array(n);
+    this.cos = new Float64Array(n / 2);
+    this.sin = new Float64Array(n / 2);
+    const bits = Math.log2(n);
+    for (let i = 0; i < n; i++) {
+      let x = i, r = 0;
+      for (let j = 0; j < bits; j++) { r = (r << 1) | (x & 1); x >>>= 1; }
+      this.reverse[i] = r;
+      if (i < n / 2) { this.cos[i] = Math.cos(TAU * i / n); this.sin[i] = Math.sin(TAU * i / n); }
+    }
+  }
+
+  line(data, base, stride, inverse) {
+    const n = this.n;
+    for (let i = 0; i < n; i++) {
+      const j = this.reverse[i];
+      if (j > i) {
+        const p = base + i * stride, q = base + j * stride;
+        const r = data[p], im = data[p + 1];
+        data[p] = data[q]; data[p + 1] = data[q + 1]; data[q] = r; data[q + 1] = im;
+      }
+    }
+    for (let size = 2; size <= n; size *= 2) {
+      const half = size / 2, step = n / size;
+      for (let start = 0; start < n; start += size) {
+        for (let j = 0; j < half; j++) {
+          const p = base + (start + j) * stride, q = p + half * stride;
+          const c = this.cos[j * step], s = (inverse ? 1 : -1) * this.sin[j * step];
+          const r = c * data[q] - s * data[q + 1];
+          const im = s * data[q] + c * data[q + 1];
+          data[q] = data[p] - r; data[q + 1] = data[p + 1] - im;
+          data[p] += r; data[p + 1] += im;
+        }
+      }
+    }
+  }
+
+  transform(data, inverse = false) {
+    const n = this.n;
+    for (let y = 0; y < n; y++) this.line(data, 2 * y * n, 2, inverse);
+    for (let x = 0; x < n; x++) this.line(data, 2 * x, 2 * n, inverse);
+    if (inverse) { const scale = 1 / (n * n); for (let i = 0; i < data.length; i++) data[i] *= scale; }
+    return data;
+  }
+}
+
+function hubble(a, omegaM = 0.3) { return Math.sqrt(omegaM / (a * a * a) + 1 - omegaM); }
+
+// D(a) = (5 Om / 2) E(a) integral_0^a db / [b^3 E(b)^3].
+// Simpson integration uses the regular, equivalent integrand b^(3/2)/(Om+Ol b^3)^(3/2).
+function rawGrowth(a, omegaM) {
+  const n = 512, h = a / n;
+  let sum = 0;
+  for (let i = 1; i <= n; i++) {
+    const b = i * h;
+    const value = Math.pow(b / (omegaM + (1 - omegaM) * b * b * b), 1.5);
+    sum += (i === n ? 1 : i % 2 ? 4 : 2) * value;
+  }
+  return 2.5 * omegaM * hubble(a, omegaM) * h * sum / 3;
+}
+
+function growth(a, omegaM = 0.3) { return rawGrowth(a, omegaM) / rawGrowth(1, omegaM); }
+
+function growthRate(a, omegaM) {
+  const epsilon = 0.0001;
+  return Math.log(rawGrowth(a * Math.exp(epsilon), omegaM) / rawGrowth(a * Math.exp(-epsilon), omegaM)) / (2 * epsilon);
+}
+
+// Simpson quadrature for the exact background-dependent kick and drift factors.
+function integral(a, b, power, omegaM) {
+  const middle = (a + b) / 2;
+  const f = x => 1 / (Math.pow(x, power) * hubble(x, omegaM));
+  return (b - a) * (f(a) + 4 * f(middle) + f(b)) / 6;
+}
+
+class Simulation {
+  constructor(options = {}) {
+    this.config = { ...DEFAULTS, ...options };
+    const c = this.config;
+    if (!(c.omegaM > 0 && c.omegaM <= 1)) throw new Error("Use a flat matter + Lambda background with 0 < Omega_m <= 1.");
+    if (!(c.aStart > 0 && c.aEnd > c.aStart && c.snapshots >= 2 && c.particles >= 4)) throw new Error("Invalid simulation interval or resolution.");
+    this.n = c.mesh; this.count = c.particles * c.particles; this.a = c.aStart;
+    this.fft = new FFT(this.n);
+    this.position = new Float64Array(2 * this.count);
+    this.momentum = new Float64Array(2 * this.count);
+    this.force = new Float64Array(2 * this.count);
+    this.density = new Float64Array(2 * this.n * this.n);
+    this.fx = new Float64Array(this.density.length);
+    this.fy = new Float64Array(this.density.length);
+    this.kernelX = new Float64Array(this.n * this.n);
+    this.kernelY = new Float64Array(this.n * this.n);
+    this.steps = 0;
+    this.prepareKernel();
+    this.initialize();
+    this.computeForce();
+  }
+
+  prepareKernel() {
+    const n = this.n, eps = this.config.softening / n;
+    const sinc = x => x === 0 ? 1 : Math.sin(x) / x;
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const kx = TAU * (x < n / 2 ? x : x - n), ky = TAU * (y < n / 2 ? y : y - n);
+      const k2 = kx * kx + ky * ky;
+      // Remove the ambiguous Nyquist axes; deconvolve deposition + interpolation (CIC^2).
+      if (!k2 || x === n / 2 || y === n / 2) continue;
+      const window = sinc(kx / (2 * n)) * sinc(ky / (2 * n));
+      const filter = Math.exp(-0.5 * eps * eps * k2) / Math.pow(window, 4);
+      this.kernelX[y * n + x] = kx / k2 * filter;
+      this.kernelY[y * n + x] = ky / k2 * filter;
+    }
+  }
+
+  initialize() {
+    const c = this.config, n = this.n, gaussian = gaussianGenerator(c.seed);
+    const field = new Float64Array(2 * n * n);
+    for (let i = 0; i < n * n; i++) field[2 * i] = gaussian();
+    this.fft.transform(field);
+    let expectedVariance = 0;
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const k = Math.hypot(x < n / 2 ? x : x - n, y < n / 2 ? y : y - n);
+      // An illustrative isotropic CDM-like spectrum, not a fitted 3D transfer function.
+      const power = k && x !== n / 2 && y !== n / 2
+        ? k / (1 + Math.pow(k / c.turnover, 4)) * Math.exp(-Math.pow(k / c.cutoff, 2)) : 0;
+      const scale = Math.sqrt(power), j = 2 * (y * n + x);
+      field[j] *= scale; field[j + 1] *= scale; expectedVariance += power;
+    }
+    // Ensemble normalization preserves Gaussianity (no realization-dependent RMS rescaling).
+    const normalization = c.sigma / Math.sqrt(expectedVariance / (n * n));
+    const sx = new Float64Array(field.length), sy = new Float64Array(field.length);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const kx = TAU * (x < n / 2 ? x : x - n), ky = TAU * (y < n / 2 ? y : y - n);
+      const k2 = kx * kx + ky * ky, j = 2 * (y * n + x);
+      if (!k2) continue;
+      const real = field[j] * normalization, imag = field[j + 1] * normalization;
+      sx[j] = -imag * kx / k2; sx[j + 1] = real * kx / k2;
+      sy[j] = -imag * ky / k2; sy[j + 1] = real * ky / k2;
+    }
+    this.fft.transform(sx, true); this.fft.transform(sy, true);
+    const d = growth(c.aStart, c.omegaM);
+    const pFactor = c.aStart * c.aStart * hubble(c.aStart, c.omegaM) * growthRate(c.aStart, c.omegaM) * d;
+    for (let y = 0; y < c.particles; y++) for (let x = 0; x < c.particles; x++) {
+      const j = 2 * (y * c.particles + x);
+      const qx = (x + 0.5) / c.particles, qy = (y + 0.5) / c.particles;
+      const dx = this.sample(sx, qx, qy), dy = this.sample(sy, qx, qy);
+      this.position[j] = qx + d * dx; this.position[j + 1] = qy + d * dy;
+      this.position[j] -= Math.floor(this.position[j]); this.position[j + 1] -= Math.floor(this.position[j + 1]);
+      this.momentum[j] = pFactor * dx; this.momentum[j + 1] = pFactor * dy;
+    }
+  }
+
+  sample(field, x, y) {
+    const n = this.n, mask = n - 1;
+    const gx = x * n, gy = y * n, ix = Math.floor(gx), iy = Math.floor(gy);
+    const u = gx - ix, v = gy - iy;
+    const x0 = ix & mask, x1 = (ix + 1) & mask, y0 = iy & mask, y1 = (iy + 1) & mask;
+    return (1 - v) * ((1 - u) * field[2 * (y0 * n + x0)] + u * field[2 * (y0 * n + x1)])
+      + v * ((1 - u) * field[2 * (y1 * n + x0)] + u * field[2 * (y1 * n + x1)]);
+  }
+
+  deposit() {
+    const n = this.n, mask = n - 1, mesh = this.density, position = this.position;
+    const mass = n * n / this.count;
+    mesh.fill(0);
+    for (let i = 0; i < position.length; i += 2) {
+      const gx = position[i] * n, gy = position[i + 1] * n;
+      const ix = Math.floor(gx), iy = Math.floor(gy), u = gx - ix, v = gy - iy;
+      const x0 = ix & mask, x1 = (ix + 1) & mask, y0 = iy & mask, y1 = (iy + 1) & mask;
+      mesh[2 * (y0 * n + x0)] += mass * (1 - u) * (1 - v);
+      mesh[2 * (y0 * n + x1)] += mass * u * (1 - v);
+      mesh[2 * (y1 * n + x0)] += mass * (1 - u) * v;
+      mesh[2 * (y1 * n + x1)] += mass * u * v;
+    }
+    for (let i = 0; i < mesh.length; i += 2) mesh[i] -= 1;
+    return mesh;
+  }
+
+  computeForce() {
+    this.deposit(); this.fft.transform(this.density);
+    for (let k = 0; k < this.n * this.n; k++) {
+      const i = 2 * k, real = this.density[i], imag = this.density[i + 1];
+      this.fx[i] = -imag * this.kernelX[k]; this.fx[i + 1] = real * this.kernelX[k];
+      this.fy[i] = -imag * this.kernelY[k]; this.fy[i + 1] = real * this.kernelY[k];
+    }
+    this.fft.transform(this.fx, true); this.fft.transform(this.fy, true);
+    for (let i = 0; i < this.position.length; i += 2) {
+      this.force[i] = this.sample(this.fx, this.position[i], this.position[i + 1]);
+      this.force[i + 1] = this.sample(this.fy, this.position[i], this.position[i + 1]);
+    }
+  }
+
+  step(nextA) {
+    const om = this.config.omegaM, a = this.a, midpoint = (a + nextA) / 2;
+    const kick1 = 1.5 * om * integral(a, midpoint, 2, om);
+    const kick2 = 1.5 * om * integral(midpoint, nextA, 2, om);
+    const drift = integral(a, nextA, 3, om);
+    for (let i = 0; i < this.position.length; i++) {
+      this.momentum[i] += kick1 * this.force[i];
+      this.position[i] += drift * this.momentum[i];
+      this.position[i] -= Math.floor(this.position[i]);
+    }
+    this.computeForce();
+    for (let i = 0; i < this.momentum.length; i++) this.momentum[i] += kick2 * this.force[i];
+    this.a = nextA; this.steps++;
+  }
+
+  advanceTo(targetA) {
+    if (targetA < this.a - 1e-12) throw new Error("The integrator cannot run backwards; use cached snapshots.");
+    const c = this.config;
+    while (this.a < targetA - 1e-13) {
+      let maxSpeed = 0;
+      for (let i = 0; i < this.momentum.length; i++) maxSpeed = Math.max(maxSpeed, Math.abs(this.momentum[i]));
+      const driftLimit = maxSpeed ? c.maxCellDrift / this.n * Math.pow(this.a, 3) * hubble(this.a, c.omegaM) / maxSpeed : Infinity;
+      this.step(Math.min(targetA, this.a * Math.exp(c.maxDLogA), this.a + driftLimit));
+    }
+  }
+
+  snapshot() {
+    const packed = new Uint16Array(this.position.length);
+    for (let i = 0; i < packed.length; i++) packed[i] = Math.floor(this.position[i] * 65536);
+    return packed;
+  }
+}
+
+self.CosmicWeb = { DEFAULTS, FFT, Simulation, growth, growthRate, hubble, gaussianGenerator };
+
+if (typeof self.postMessage === "function") {
+  self.onmessage = event => {
+    try {
+      const simulation = new Simulation(event.data);
+      const config = simulation.config;
+      const started = performance.now();
+      self.postMessage({ type: "configuration", config });
+      for (let frame = 0; frame < config.snapshots; frame++) {
+        const a = config.aStart + (config.aEnd - config.aStart) * frame / (config.snapshots - 1);
+        simulation.advanceTo(a);
+        const positions = simulation.snapshot();
+        self.postMessage({ type: "snapshot", frame, a, positions }, [positions.buffer]);
+      }
+      self.postMessage({ type: "complete", steps: simulation.steps, milliseconds: performance.now() - started });
+    } catch (error) { self.postMessage({ type: "error", message: error.message }); }
+  };
+}
+  </script>
+  <script>
+"use strict";
+(() => {
+  // Renderer configuration. Physical parameters are defined in DEFAULTS.
+  const params = new URLSearchParams(location.search);
+  const darkMode = params.has("dark") || params.has("dark.");
+  const DURATION = 48; // seconds, with a increasing linearly during playback
+  const POINT_DIAMETER = darkMode ? .95 : 2.6; // CSS pixels; Gaussian FWHM in dark mode
+  const POINT_OPACITY = .9;
+  const canvas = document.getElementById("universe");
+  const timeline = document.getElementById("time");
+  const error = document.getElementById("error");
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const palette = darkMode
+    ? { background: [8, 11, 16], particle: [237, 241, 247] }
+    : { background: [250, 250, 248], particle: [6, 8, 9] };
+  const suppliedSeed = Number(params.get("seed"));
+  let seed = params.has("seed") && Number.isFinite(suppliedSeed)
+    ? suppliedSeed >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
+  const snapshots = [];
+  let worker, workerURL, ready = false, completed = false, playing = !reducedMotion;
+  let progress = 0, lastTime = 0, hold = 0, wakeTimer, needsDraw = true;
+  let simulationConfig = { aStart: .02, aEnd: 1, snapshots: 241 };
+  let gl, program, buffers, attributes, uniforms, count = 0, uploaded = [-1, -1];
+  let instancing, cornerBuffer, cornerAttribute, cornerCount = 0, vertexCopies = 1;
+  const quadCorners = new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
+  const fallbackWeightsX = new Float64Array(32);
+  let fallback, fallbackData, width = 1, height = 1, side = 1, offsetX = 0, offsetY = 0, pixelRatio = 1;
+
+  function report(message) {
+    if (worker) worker.terminate();
+    if (workerURL) URL.revokeObjectURL(workerURL);
+    workerURL = null;
+    canvas.hidden = true; timeline.parentElement.hidden = true;
+    error.hidden = false; error.textContent = message;
+  }
+
+  function makeShader(type, source) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source); gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    return shader;
+  }
+
+  // Pixel-integrated Gaussian coverage stabilizes brightness during subpixel motion.
+  function erfApprox(x) {
+    const sign = x < 0 ? -1 : 1;
+    x = Math.abs(x);
+    const t = 1 / (1 + .3275911 * x);
+    return sign * (1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+      - .284496736) * t + .254829592) * t) * Math.exp(-x * x));
+  }
+
+  function pixelIntegral(offset, sigma) {
+    const scale = 1 / (Math.SQRT2 * sigma);
+    return Math.max(0, .5 * (erfApprox((offset + .5) * scale) - erfApprox((offset - .5) * scale)));
+  }
+
+  function expandSnapshot(positions) {
+    const expanded = new Uint16Array(positions.length * 6);
+    for (let i = 0; i < positions.length; i += 2) for (let vertex = 0; vertex < 6; vertex++) {
+      expanded[6 * i + 2 * vertex] = positions[i];
+      expanded[6 * i + 2 * vertex + 1] = positions[i + 1];
+    }
+    return expanded;
+  }
+
+  function initializeRenderer() {
+    gl = canvas.getContext("webgl", { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: false });
+    if (!gl) {
+      fallback = canvas.getContext("2d", { alpha: false });
+      if (!fallback) throw new Error("This browser does not provide a supported canvas renderer.");
+      return;
+    }
+    instancing = darkMode ? gl.getExtension("ANGLE_instanced_arrays") : null;
+    vertexCopies = darkMode && !instancing ? 6 : 1;
+    cornerCount = 0;
+    const vertex = makeShader(gl.VERTEX_SHADER, darkMode ? `
+      attribute vec2 before; attribute vec2 after; attribute vec2 corner;
+      uniform float blend; uniform vec2 fit; uniform vec2 viewport;
+      uniform float pointSigma;
+      varying mediump vec2 pixelOffset;
+      void main() {
+        vec2 delta = (after - before) / 65536.;
+        delta -= floor(delta + .5);
+        vec2 position = fract(before / 65536. + blend * delta);
+        pixelOffset = corner * (4. * pointSigma + .5);
+        vec2 center = (position * 2. - 1.) * fit;
+        gl_Position = vec4(center + 2. * pixelOffset / viewport, 0., 1.);
+      }` : `
+      attribute vec2 before; attribute vec2 after;
+      uniform float blend; uniform vec2 fit; uniform float pointSize;
+      void main() {
+        vec2 initial = before / 65536.;
+        vec2 delta = (after - before) / 65536.;
+        delta -= floor(delta + .5);
+        vec2 position = fract(initial + blend * delta);
+        gl_Position = vec4((position * 2. - 1.) * fit, 0., 1.);
+        gl_PointSize = pointSize;
+      }`);
+    const fragment = makeShader(gl.FRAGMENT_SHADER, darkMode ? `
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+      #else
+      precision mediump float;
+      #endif
+      uniform float pointOpacity; uniform vec3 pointColor; uniform float pointSigma;
+      varying mediump vec2 pixelOffset;
+      float erfApprox(float x) {
+        float s = x < 0. ? -1. : 1.;
+        x = abs(x);
+        float t = 1. / (1. + .3275911 * x);
+        return s * (1. - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+          - .284496736) * t + .254829592) * t) * exp(-x * x));
+      }
+      void main() {
+        vec2 lo = (pixelOffset - .5) / (1.41421356237 * pointSigma);
+        vec2 hi = (pixelOffset + .5) / (1.41421356237 * pointSigma);
+        vec2 weight = max(vec2(0.), .5 * vec2(erfApprox(hi.x) - erfApprox(lo.x),
+          erfApprox(hi.y) - erfApprox(lo.y)));
+        float ink = pointOpacity * 6.28318530718 * pointSigma * pointSigma * weight.x * weight.y;
+        gl_FragColor = vec4(pointColor, min(ink, 1.));
+      }` : `
+      precision mediump float;
+      uniform float pointOpacity;
+      uniform vec3 pointColor;
+      void main() {
+        float r = length(gl_PointCoord - .5) * 2.;
+        float ink = (1. - smoothstep(.55, 1., r)) * pointOpacity;
+        gl_FragColor = vec4(pointColor, ink);
+      }`);
+    program = gl.createProgram(); gl.attachShader(program, vertex); gl.attachShader(program, fragment);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    gl.deleteShader(vertex); gl.deleteShader(fragment);
+    attributes = [gl.getAttribLocation(program, "before"), gl.getAttribLocation(program, "after")];
+    uniforms = Object.fromEntries(["blend", "fit", "pointSize", "pointOpacity", "pointColor", "pointSigma", "viewport"].map(key => [key, gl.getUniformLocation(program, key)]));
+    buffers = [gl.createBuffer(), gl.createBuffer()];
+    if (darkMode) {
+      cornerBuffer = gl.createBuffer(); cornerAttribute = gl.getAttribLocation(program, "corner");
+      if (instancing) for (const attribute of attributes) instancing.vertexAttribDivisorANGLE(attribute, 1);
+    }
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(palette.background[0] / 255, palette.background[1] / 255, palette.background[2] / 255, 1);
+    gl.useProgram(program);
+    gl.uniform3f(uniforms.pointColor, palette.particle[0] / 255, palette.particle[1] / 255, palette.particle[2] / 255);
+  }
+
+  function resize() {
+    pixelRatio = Math.min(devicePixelRatio || 1, 2);
+    width = Math.round(innerWidth * pixelRatio); height = Math.round(innerHeight * pixelRatio);
+    canvas.width = width; canvas.height = height;
+    // Cover the viewport with the periodic square; crop centrally without stretching.
+    side = Math.max(width, height);
+    offsetX = (width - side) / 2; offsetY = (height - side) / 2;
+    if (gl) gl.viewport(0, 0, width, height);
+    if (fallback) fallbackData = fallback.createImageData(width, height);
+    needsDraw = true;
+  }
+
+  function render() {
+    if (!snapshots.length) {
+      if (gl) gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+    const frame = progress * (simulationConfig.snapshots - 1);
+    const i = Math.min(Math.floor(frame), snapshots.length - 1);
+    const j = Math.min(i + 1, snapshots.length - 1);
+    const blend = i === j ? 0 : frame - i;
+    const before = snapshots[i], after = snapshots[j];
+    if (gl) {
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform1f(uniforms.blend, blend);
+      gl.uniform2f(uniforms.fit, side / width, side / height);
+      const pointSize = Math.max(1.1, POINT_DIAMETER * pixelRatio);
+      if (darkMode) {
+        gl.uniform1f(uniforms.pointSigma, pointSize / 2.355);
+        gl.uniform2f(uniforms.viewport, width, height);
+      } else gl.uniform1f(uniforms.pointSize, pointSize);
+      gl.uniform1f(uniforms.pointOpacity, POINT_OPACITY);
+      for (let b = 0; b < 2; b++) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers[b]);
+        const index = b === 0 ? i : j;
+        if (uploaded[b] !== index) {
+          const positions = b === 0 ? before : after;
+          gl.bufferData(gl.ARRAY_BUFFER, vertexCopies === 6 ? expandSnapshot(positions) : positions, gl.DYNAMIC_DRAW);
+          uploaded[b] = index;
+        }
+        gl.enableVertexAttribArray(attributes[b]);
+        gl.vertexAttribPointer(attributes[b], 2, gl.UNSIGNED_SHORT, false, 0, 0);
+      }
+      if (darkMode) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, cornerBuffer);
+        const copies = instancing ? 1 : count;
+        if (cornerCount !== copies) {
+          const corners = new Float32Array(quadCorners.length * copies);
+          for (let p = 0; p < copies; p++) corners.set(quadCorners, p * quadCorners.length);
+          gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW); cornerCount = copies;
+        }
+        gl.enableVertexAttribArray(cornerAttribute);
+        gl.vertexAttribPointer(cornerAttribute, 2, gl.FLOAT, false, 0, 0);
+        if (instancing) instancing.drawArraysInstancedANGLE(gl.TRIANGLES, 0, 6, count);
+        else gl.drawArrays(gl.TRIANGLES, 0, count * 6);
+      } else gl.drawArrays(gl.POINTS, 0, count);
+    } else if (fallback) {
+      const data = fallbackData.data;
+      const pointSize = Math.max(1.1, POINT_DIAMETER * pixelRatio);
+      const sigma = pointSize / 2.355;
+      const radius = darkMode ? 4 * sigma + .5 : pointSize / 2;
+      const energy = POINT_OPACITY * 2 * Math.PI * sigma * sigma;
+      for (let p = 0; p < data.length; p += 4) {
+        data[p] = palette.background[0]; data[p + 1] = palette.background[1];
+        data[p + 2] = palette.background[2]; data[p + 3] = 255;
+      }
+      for (let p = 0; p < before.length; p += 2) {
+        let dx = (after[p] - before[p]) / 65536, dy = (after[p + 1] - before[p + 1]) / 65536;
+        dx -= Math.floor(dx + .5); dy -= Math.floor(dy + .5);
+        let x = before[p] / 65536 + blend * dx, y = before[p + 1] / 65536 + blend * dy;
+        x -= Math.floor(x); y -= Math.floor(y);
+        const px = offsetX + x * side, py = offsetY + (1 - y) * side;
+        if (px + radius <= 0 || py + radius <= 0 || px - radius >= width || py - radius >= height) continue;
+        const left = Math.max(0, Math.floor(px - radius)), right = Math.min(width - 1, Math.ceil(px + radius));
+        const top = Math.max(0, Math.floor(py - radius)), bottom = Math.min(height - 1, Math.ceil(py + radius));
+        if (darkMode) for (let xx = left; xx <= right; xx++) fallbackWeightsX[xx - left] = pixelIntegral(xx + .5 - px, sigma);
+        for (let yy = top; yy <= bottom; yy++) {
+          const weightY = darkMode ? pixelIntegral(yy + .5 - py, sigma) : 0;
+          for (let xx = left; xx <= right; xx++) {
+            let opacity;
+            if (darkMode) opacity = energy * fallbackWeightsX[xx - left] * weightY;
+            else {
+              const r = Math.hypot(xx + .5 - px, yy + .5 - py) / radius;
+              const edge = Math.max(0, Math.min(1, (r - .55) / .45));
+              opacity = POINT_OPACITY * (1 - edge * edge * (3 - 2 * edge));
+            }
+            const k = 4 * (yy * width + xx);
+            data[k] += (palette.particle[0] - data[k]) * opacity;
+            data[k + 1] += (palette.particle[1] - data[k + 1]) * opacity;
+            data[k + 2] += (palette.particle[2] - data[k + 2]) * opacity;
+          }
+        }
+      }
+      fallback.putImageData(fallbackData, 0, 0);
+    }
+    timeline.value = String(progress);
+    const a = simulationConfig.aStart + (simulationConfig.aEnd - simulationConfig.aStart) * progress;
+    timeline.setAttribute("aria-valuetext", `Scale factor ${a.toFixed(3)}`);
+    canvas.dataset.scaleFactor = a.toFixed(5);
+    canvas.dataset.playing = String(playing);
+    needsDraw = false;
+  }
+
+  function begin(newSeed) {
+    if (worker) worker.terminate();
+    if (workerURL) URL.revokeObjectURL(workerURL);
+    snapshots.length = 0; uploaded = [-1, -1]; ready = false; completed = false;
+    progress = 0; hold = 0; count = 0; needsDraw = true; seed = newSeed;
+    canvas.dataset.ready = "false"; canvas.dataset.complete = "false";
+    canvas.dataset.seed = String(seed);
+    const blob = new Blob([document.getElementById("physics").textContent], { type: "text/javascript" });
+    workerURL = URL.createObjectURL(blob);
+    worker = new Worker(workerURL);
+    worker.onerror = event => report(`The simulation could not start: ${event.message || "Web Workers are unavailable in this browser."}`);
+    worker.onmessage = event => {
+      const data = event.data;
+      if (data.type === "configuration") {
+        simulationConfig = data.config;
+      } else if (data.type === "snapshot") {
+        snapshots[data.frame] = data.positions; count = data.positions.length / 2;
+        canvas.dataset.snapshots = String(snapshots.length);
+        if (data.frame === 0) needsDraw = true;
+        if (data.frame >= 2) { ready = true; canvas.dataset.ready = "true"; }
+      } else if (data.type === "complete") {
+        completed = true; ready = true;
+        canvas.dataset.complete = "true"; canvas.dataset.steps = String(data.steps);
+        canvas.dataset.computeMilliseconds = data.milliseconds.toFixed(0);
+        worker.terminate(); worker = null; URL.revokeObjectURL(workerURL); workerURL = null;
+      } else if (data.type === "error") report(data.message);
+    };
+    worker.postMessage({ seed });
+  }
+
+  function wake() {
+    document.body.classList.add("awake"); clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => document.body.classList.remove("awake"), 1800);
+  }
+
+  function seek(value) {
+    progress = Math.max(0, Math.min(value, (snapshots.length - 1) / (simulationConfig.snapshots - 1)));
+    hold = 0; needsDraw = true;
+  }
+
+  function tick(now) {
+    const dt = lastTime ? Math.min((now - lastTime) / 1000, .05) : 0; lastTime = now;
+    if (!document.hidden && ready && playing) {
+      if (progress >= 1 && completed) {
+        hold += dt;
+        if (hold > 4) { progress = 0; hold = -1.5; needsDraw = true; }
+      } else if (hold < 0) hold = Math.min(0, hold + dt);
+      else {
+        // Restrict playback to snapshots computed by the worker.
+        const available = Math.max(0, (snapshots.length - 2) / (simulationConfig.snapshots - 1));
+        const next = Math.min(progress + dt / DURATION, completed ? 1 : available);
+        if (next !== progress) { progress = next; needsDraw = true; }
+      }
+    }
+    if (needsDraw) render();
+    requestAnimationFrame(tick);
+  }
+
+  try { initializeRenderer(); resize(); begin(seed); }
+  catch (exception) { report(exception.message); return; }
+  addEventListener("resize", resize);
+  addEventListener("pointermove", wake, { passive: true });
+  canvas.addEventListener("click", () => { playing = !playing; needsDraw = true; wake(); });
+  canvas.addEventListener("dblclick", () => { seek(0); playing = !reducedMotion; });
+  timeline.addEventListener("input", () => { playing = false; seek(Number(timeline.value)); wake(); });
+  addEventListener("keydown", event => {
+    if (event.target === timeline && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.code)) return;
+    if (event.code === "Space") { event.preventDefault(); playing = !playing; needsDraw = true; }
+    else if (event.code === "KeyR") { seek(0); playing = !reducedMotion; }
+    else if (event.code === "KeyN") { begin(crypto.getRandomValues(new Uint32Array(1))[0]); playing = !reducedMotion; }
+    else if (event.code === "ArrowRight" || event.code === "ArrowLeft") {
+      event.preventDefault(); playing = false; seek(progress + (event.code === "ArrowRight" ? .02 : -.02));
+    }
+    wake();
+  });
+  canvas.addEventListener("webglcontextlost", event => { event.preventDefault(); playing = false; });
+  canvas.addEventListener("webglcontextrestored", () => { initializeRenderer(); uploaded = [-1, -1]; resize(); });
+  requestAnimationFrame(tick);
+})();
+  </script>
+</body>
+</html>
