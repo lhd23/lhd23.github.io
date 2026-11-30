@@ -2143,7 +2143,6 @@ self.onmessage = event => {
   function setPlaying(value) {
     playing = value;
     root.classList.toggle('paused', !playing);
-    canvas.title = playing ? 'Click to pause (Space)' : 'Click to play (Space)';
     previousTimestamp = null;
     invalidate();
   }
