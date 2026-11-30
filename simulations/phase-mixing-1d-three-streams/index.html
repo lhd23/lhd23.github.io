@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Three collisionless streams evolving under shared one-dimensional gravity.">
+  <meta name="theme-color" content="#ffffff">
+  <title>Three streams — phase mixing</title>
+  <style>:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --ink: #000000;
+  --control: #888888;
+}
+:root.dark {
+  color-scheme: dark;
+  --background: #101113;
+  --ink: #eeeeee;
+  --control: #999999;
+}
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { background: var(--background); font-family: system-ui, sans-serif; }
+#scene { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: pointer; }
+canvas:focus { outline: none; }
+canvas:focus-visible { outline: 1px solid var(--control); outline-offset: -2px; }
+canvas.dragging { cursor: grabbing; }
+.loading { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); }
+.loading > span:first-child { display: block; width: 3px; height: 3px; border-radius: 50%; background: var(--ink); animation: breathe 1.3s ease-in-out infinite; }
+.loading[hidden] { display: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+#error { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); color: var(--control); font-size: 13px; }
+.transparent body { background: transparent; }
+@keyframes breathe { 50% { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { .loading > span:first-child { animation: none; } }
+</style>
+</head>
+<body>
+  <main id="scene" aria-label="One-dimensional gravitational phase space">
+    <canvas id="canvas" tabindex="0" aria-label="Three smooth cold phase-space sheets with small-scale velocity fluctuations, evolving in one shared gravitational field. A square view is cropped to the viewport. Click or press Space to pause or play."></canvas>
+    <div class="loading" id="loading" role="status" aria-live="polite"><span></span><span class="sr-only">Preparing the animation</span></div>
+    <p id="error" role="alert" hidden></p>
+    <noscript>This animation needs JavaScript enabled.</noscript>
+  </main>
+  <script id="sheet-engine" type="text/plain">
+function createSeededRandom(seed) {
+  let state = seed >>> 0;
+  return function random() {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let value = Math.imul(state ^ (state >>> 15), state | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function createGaussianRandom(seed) {
+  const random = createSeededRandom(seed);
+  let spare = null;
+  return () => {
+    if (spare !== null) { const value = spare; spare = null; return value; }
+    const radius = Math.sqrt(-2 * Math.log(1 - random()));
+    const angle = 2 * Math.PI * random();
+    spare = radius * Math.sin(angle);
+    return radius * Math.cos(angle);
+  };
+}
+
+function createColdModes(seed) {
+  const random = createSeededRandom(seed);
+  const dominant = random() < 0.35 ? 3 : 2;
+  const modes = [1, 2, 3, 4, 5, 7, 9].map(k => {
+    const amplitude = k === dominant ? 0.006 + 0.003 * random()
+      : (0.0018 + 0.0015 * random()) / Math.pow(k, 1.5);
+    return [k, amplitude, 2 * Math.PI * random()];
+  });
+
+  const gradientBound = modes.reduce((sum, [k, amplitude]) => sum + 2 * Math.PI * k * amplitude, 0);
+  const scale = Math.min(1, 0.22 / gradientBound);
+  return modes.map(([k, amplitude, phase]) => [k, amplitude * scale, phase]);
+}
+
+function createVelocityFluctuationModes(seed, rms = 0.0006, maxWaveNumber = 24) {
+  if (rms === 0 || maxWaveNumber < 5) return [];
+  const gaussian = createGaussianRandom(seed);
+  const modes = [];
+  let totalPower = 0;
+  for (let k = 5; k <= maxWaveNumber; k++) {
+    const power = Math.exp(-0.5 * ((k - 10) / 3.5) ** 2);
+    totalPower += power;
+    modes.push([k, Math.sqrt(power) * gaussian(), Math.sqrt(power) * gaussian()]);
+  }
+  const normalization = rms / Math.sqrt(totalPower);
+  return modes.map(([k, cosine, sine]) => [k, cosine * normalization, sine * normalization]);
+}
+
+function velocityFluctuationAt(modes, q) {
+  let value = 0;
+  for (const [k, cosine, sine] of modes) {
+    const angle = 2 * Math.PI * k * q;
+    value += cosine * Math.cos(angle) + sine * Math.sin(angle);
+  }
+  return value;
+}
+
+function sampleStreamSpacing(seed, typical = 0.032, wideProbability = 0.10) {
+  const random = createSeededRandom((seed ^ 0x27D4EB2D) >>> 0);
+  const wide = random() < wideProbability;
+  return typical * (wide ? 2 + 1.5 * random() : 0.95 + 0.10 * random());
+}
+
+class SheetSimulation {
+  constructor({ count = 8192, dt = 0.002, modes = null, seed = null } = {}) {
+    this.count = count;
+    this.dt = dt;
+    this.time = 0;
+    this.x = new Float64Array(count);
+    this.v = new Float64Array(count);
+    this.a = new Float64Array(count);
+    this.order = Uint32Array.from({ length: count }, (_, i) => i);
+    this.wrapped = new Float64Array(count);
+    const initialModes = modes || (seed === null ? [
+      [3, 0.0075, Math.PI],
+      [6, 0.00065, 0.45],
+      [9, 0.00022, 1.4],
+      [12, 0.00008, 2.0],
+    ] : createColdModes(seed));
+    for (let i = 0; i < count; i++) {
+      const q = (i + 0.5) / count;
+      let displacement = 0;
+      for (const [k, amplitude, phase] of initialModes) {
+        displacement -= amplitude * Math.sin(2 * Math.PI * k * q + phase);
+      }
+      this.x[i] = q + displacement;
+      this.v[i] = displacement;
+    }
+    this.accelerations();
+  }
+
+  accelerations() {
+    const { count: n, x, a, order, wrapped } = this;
+    let mean = 0;
+    for (let i = 0; i < n; i++) {
+      wrapped[i] = x[i] - Math.floor(x[i]);
+      mean += wrapped[i];
+    }
+    mean /= n;
+
+
+    let moves = 0;
+    for (let j = 1; j < n; j++) {
+      const id = order[j];
+      const position = wrapped[id];
+      let k = j - 1;
+      while (k >= 0 && wrapped[order[k]] > position) {
+        order[k + 1] = order[k];
+        k--;
+        moves++;
+      }
+      order[k + 1] = id;
+      if (moves > n * 24) {
+        order.sort((i, j) => wrapped[i] - wrapped[j]);
+        break;
+      }
+    }
+
+
+    for (let rank = 0; rank < n;) {
+      let end = rank + 1;
+      while (end < n && wrapped[order[end]] === wrapped[order[rank]]) end++;
+      const averageRank = (rank + end - 1) / 2;
+      const background = 0.5 - mean - (averageRank + 0.5) / n;
+      for (let j = rank; j < end; j++) {
+        const id = order[j];
+        a[id] = wrapped[id] + background;
+      }
+      rank = end;
+    }
+  }
+
+  step(steps = 1) {
+    const { count: n, x, v, a, dt } = this;
+    for (let step = 0; step < steps; step++) {
+      for (let i = 0; i < n; i++) {
+        v[i] += 0.5 * dt * a[i];
+        x[i] += dt * v[i];
+      }
+      this.accelerations();
+      for (let i = 0; i < n; i++) v[i] += 0.5 * dt * a[i];
+      this.time += dt;
+    }
+  }
+
+  snapshot() {
+    const frame = new Float32Array(this.count * 2);
+    for (let i = 0; i < this.count; i++) {
+      frame[2 * i] = this.x[i];
+      frame[2 * i + 1] = this.v[i];
+    }
+    return frame;
+  }
+}
+
+class ColdSheetMixture extends SheetSimulation {
+  constructor({ countPerSheet = 4096, dt = 0.002, seed = 1, streamSpacing = null, typicalStreamSpacing = 0.032, wideSpacingProbability = 0.10, velocityFluctuationRms = 0.0006 } = {}) {
+    super({ count: 3 * countPerSheet, dt, modes: [] });
+    this.countPerSheet = countPerSheet;
+    this.sheetCount = 3;
+    this.streamSpacing = streamSpacing ?? sampleStreamSpacing(seed, typicalStreamSpacing, wideSpacingProbability);
+    this.velocityFluctuationRms = velocityFluctuationRms;
+    this.velocityFluctuationModes = [];
+    const common = createColdModes(seed);
+    for (let sheet = 0; sheet < this.sheetCount; sheet++) {
+      const perturbation = createColdModes((seed + Math.imul(sheet + 1, 0x9E3779B9)) >>> 0);
+      const modes = [...common, ...perturbation.map(([k, amplitude, phase]) => [k, amplitude * 0.08, phase])];
+
+
+
+      const velocityModes = createVelocityFluctuationModes(
+        (seed ^ Math.imul(sheet + 1, 0x85EBCA6B)) >>> 0,
+        velocityFluctuationRms,
+        Math.min(24, Math.floor((countPerSheet - 1) / 2)),
+      );
+      this.velocityFluctuationModes.push(velocityModes);
+      for (let i = 0; i < countPerSheet; i++) {
+        const id = sheet * countPerSheet + i;
+        const q = (i + (sheet + 0.5) / this.sheetCount) / countPerSheet;
+        let displacement = 0;
+        for (const [k, amplitude, phase] of modes) displacement -= amplitude * Math.sin(2 * Math.PI * k * q + phase);
+        this.x[id] = q + displacement;
+        this.v[id] = displacement + (sheet - 1) * this.streamSpacing + velocityFluctuationAt(velocityModes, q);
+      }
+    }
+
+
+    this.accelerations();
+  }
+}
+
+if (typeof module !== 'undefined') module.exports = { SheetSimulation, ColdSheetMixture, createColdModes, createVelocityFluctuationModes, velocityFluctuationAt, sampleStreamSpacing };
+</script>
+  <script id="sheet-worker" type="text/plain">let simulation = null;
+let frameIndex = 0;
+let stepsPerFrame = 20;
+let frameInterval = 0.04;
+let generation = 0;
+
+function snapshot() {
+  const sheets = Array.from({ length: simulation.sheetCount }, (_, sheet) => {
+    const frame = new Float32Array(simulation.countPerSheet * 2);
+    for (let i = 0; i < simulation.countPerSheet; i++) {
+      const id = sheet * simulation.countPerSheet + i;
+      frame[2 * i] = simulation.x[id] - Math.floor(simulation.x[id]);
+      frame[2 * i + 1] = simulation.v[id];
+    }
+    return frame;
+  });
+  return { time: frameIndex * frameInterval, sheets };
+}
+
+self.onmessage = event => {
+  const message = event.data;
+  const frames = [];
+  if (message.type === 'init') {
+    generation = message.generation || 0;
+    stepsPerFrame = message.stepsPerFrame;
+    frameInterval = message.dt * stepsPerFrame;
+    frameIndex = 0;
+    simulation = new ColdSheetMixture({ countPerSheet: message.count, dt: message.dt, seed: message.seed });
+    frames.push(snapshot());
+  } else if (message.type !== 'advance' || message.generation !== generation) return;
+  const batchSize = Math.max(1, Math.min(48, message.batchSize || 24));
+  for (let i = 0; i < batchSize; i++) {
+    simulation.step(stepsPerFrame);
+    frameIndex++;
+    frames.push(snapshot());
+  }
+  self.postMessage({ type: 'frames', generation, frames }, frames.flatMap(frame => frame.sheets.map(sheet => sheet.buffer)));
+};
+</script>
+  <script>(() => {
+  'use strict';
+  const params = new URLSearchParams(location.search);
+  const root = document.documentElement;
+  const canvas = document.querySelector('#canvas');
+  const ctx = canvas.getContext('2d', { alpha: true });
+  const loading = document.querySelector('#loading');
+  const errorMessage = document.querySelector('#error');
+  const count = 4096;
+  const sheetCount = 3;
+  const frameInterval = 0.04;
+  const historyFrames = 600;
+  const simulationRate = 12.5 / 27;
+  const frames = [];
+  const velocityLimit = 0.50;
+  const positionsX = new Float64Array(count);
+  const positionsY = new Float64Array(count);
+  const pointers = new Map();
+  let time = 0, generation = 0;
+  let playing = !matchMedia('(prefers-reduced-motion: reduce)').matches && !params.has('paused');
+  let connected = params.has('sheet');
+  let ready = false, pending = false;
+  let width = 0, height = 0, pixelRatio = 1;
+  let ink = '', zoom = 1, center = 0.5;
+  let previousTimestamp = null;
+  let dirty = true, animationId = 0;
+  let drag = null, pinch = null, suppressClick = false;
+  let worker, workerUrl;
+
+  root.classList.toggle('dark', params.has('dark'));
+  root.classList.toggle('transparent', params.has('transparent'));
+  ink = getComputedStyle(root).getPropertyValue('--ink').trim();
+  document.querySelector('meta[name="theme-color"]').content = params.has('dark') ? '#101113' : '#ffffff';
+
+  function invalidate() {
+    dirty = true;
+    if (!animationId && !document.hidden) animationId = requestAnimationFrame(animate);
+  }
+
+  function setPlaying(value) {
+    playing = value;
+    root.classList.toggle('paused', !playing);
+    canvas.title = playing ? 'Click to pause (Space)' : 'Click to play (Space)';
+    previousTimestamp = null;
+    invalidate();
+  }
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    width = rect.width;
+    height = rect.height;
+    pixelRatio = Math.min(4, Math.max(3, (devicePixelRatio || 1) * 2), Math.sqrt(24000000 / Math.max(1, width * height)));
+    canvas.width = Math.round(width * pixelRatio);
+    canvas.height = Math.round(height * pixelRatio);
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    invalidate();
+  }
+
+  function geometry() {
+
+
+    const side = Math.max(width, height);
+    return { left: (width - side) / 2, plotWidth: side, midY: height / 2, scaleY: side / (2 * velocityLimit) };
+  }
+
+  function requestMore() {
+    if (pending || !worker || !ready) return;
+    if (frames.at(-1).time - time > 0.5) return;
+    pending = true;
+    worker.postMessage({ type: 'advance', batchSize: 24, generation });
+  }
+
+  function drawSheet(sheet, first, next, u, area) {
+    const { left, plotWidth, midY, scaleY } = area;
+    const a = first.sheets[sheet], b = next.sheets[sheet];
+    const u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1, h01 = -2 * u3 + 3 * u2;
+    const h10 = (u3 - 2 * u2 + u) * frameInterval;
+    const h11 = (u3 - u2) * frameInterval;
+    const pointRadius = width < 520 ? 0.62 : 0.75;
+    for (let i = 0; i < count; i++) {
+      const j = 2 * i;
+      let delta = b[j] - a[j];
+      delta += Math.round(0.5 * frameInterval * (a[j + 1] + b[j + 1]) - delta);
+      const x = h00 * a[j] + h10 * a[j + 1] + h01 * (a[j] + delta) + h11 * b[j + 1];
+      const v = a[j + 1] * (1 - u) + b[j + 1] * u;
+      let dx = x - center;
+      dx -= Math.floor(dx + 0.5);
+      positionsX[i] = left + (0.5 + dx * zoom) * plotWidth;
+      positionsY[i] = midY - v * scaleY * zoom;
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.clip();
+    if (connected) {
+      ctx.beginPath();
+      for (let i = 0; i <= count; i++) {
+        const j = i % count, previous = (i + count - 1) % count;
+        if (i === 0 || Math.abs(positionsX[j] - positionsX[previous]) > plotWidth * zoom * 0.5) ctx.moveTo(positionsX[j], positionsY[j]);
+        else ctx.lineTo(positionsX[j], positionsY[j]);
+      }
+      ctx.strokeStyle = ink;
+      ctx.globalAlpha = 0.2;
+      ctx.lineWidth = 0.6;
+      ctx.stroke();
+    }
+
+
+    const mergeDistance = pointRadius * 1.2;
+    ctx.beginPath();
+    let run = [], distance = 0;
+    function flushRun() {
+      if (run.length < 2) { run = []; return; }
+      ctx.moveTo(run[0][0], run[0][1]);
+      for (let j = 0; j < run.length - 1; j++) {
+        const p0 = run[Math.max(0, j - 1)], p1 = run[j];
+        const p2 = run[j + 1], p3 = run[Math.min(run.length - 1, j + 2)];
+        ctx.bezierCurveTo(p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6,
+          p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6, p2[0], p2[1]);
+      }
+      run = [];
+    }
+    for (let i = 0; i <= count; i++) {
+      const j = i % count, previous = (i + count - 1) % count;
+      const x = positionsX[j], y = positionsY[j];
+      const gap = Math.hypot(x - positionsX[previous], y - positionsY[previous]);
+      if (i === 0 || gap > mergeDistance) {
+        const last = run.at(-1);
+        if (i > 0 && last && (last[0] !== positionsX[previous] || last[1] !== positionsY[previous])) run.push([positionsX[previous], positionsY[previous]]);
+        flushRun();
+        run.push([x, y]);
+        distance = 0;
+      } else {
+        distance += gap;
+        if (distance >= 2 || i === count) { run.push([x, y]); distance = 0; }
+      }
+    }
+    flushRun();
+    ctx.strokeStyle = ink;
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1.5 * pointRadius;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const x = positionsX[i], y = positionsY[i];
+      if (x < -2 || x > width + 2 || y < -2 || y > height + 2) continue;
+      const previous = (i + count - 1) % count, next = (i + 1) % count;
+      if (Math.hypot(x - positionsX[previous], y - positionsY[previous]) <= mergeDistance &&
+          Math.hypot(x - positionsX[next], y - positionsY[next]) <= mergeDistance) continue;
+      ctx.moveTo(x + pointRadius, y);
+      ctx.arc(x, y, pointRadius, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, width, height);
+    if (!frames.length) return;
+    const index = Math.max(0, Math.min(frames.length - 1, Math.floor((time - frames[0].time) / frameInterval + 1e-7)));
+    const first = frames[index], next = frames[index + 1] || first;
+    const u = next === first ? 0 : Math.max(0, Math.min(1, (time - first.time) / frameInterval));
+    const area = geometry();
+    for (let sheet = 0; sheet < sheetCount; sheet++) drawSheet(sheet, first, next, u, area);
+  }
+
+  function animate(timestamp) {
+    animationId = 0;
+    const elapsed = previousTimestamp === null ? 0 : Math.min((timestamp - previousTimestamp) / 1000, 0.05);
+    previousTimestamp = timestamp;
+    if (playing && ready) {
+      time = Math.min(time + elapsed * simulationRate, frames.at(-1).time);
+      requestMore();
+      dirty = true;
+    }
+    if (dirty) { draw(); dirty = false; }
+    if (playing && ready && !document.hidden) animationId = requestAnimationFrame(animate);
+  }
+
+  function freshSeed() {
+    return crypto.getRandomValues(new Uint32Array(1))[0];
+  }
+
+  function restart() {
+    generation++;
+    frames.length = 0;
+    time = 0;
+    ready = false;
+    pending = true;
+    loading.hidden = false;
+    errorMessage.hidden = true;
+    worker.postMessage({ type: 'init', seed: freshSeed(), count, dt: 0.002, stepsPerFrame: 20, batchSize: 24, generation });
+    setPlaying(true);
+  }
+
+  function togglePlayback() { setPlaying(!playing); }
+
+  async function fullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (root.requestFullscreen) await root.requestFullscreen();
+    } catch (_) {  }
+  }
+
+  canvas.addEventListener('click', () => { if (!suppressClick) togglePlayback(); });
+  canvas.addEventListener('dblclick', () => { center = 0.5; zoom = 1; invalidate(); });
+
+  function zoomAt(factor, screenX) {
+    const { left, plotWidth } = geometry();
+    const anchor = (screenX - left) / plotWidth - 0.5;
+    const newZoom = Math.max(1, Math.min(10, zoom * factor));
+    center += anchor * (1 / zoom - 1 / newZoom);
+    zoom = newZoom;
+    if (zoom === 1) center = 0.5;
+    invalidate();
+  }
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    zoomAt(Math.exp(-event.deltaY * 0.0015), event.offsetX);
+  }, { passive: false });
+  canvas.addEventListener('pointerdown', event => {
+    if (pointers.size === 0) suppressClick = false;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    canvas.setPointerCapture(event.pointerId);
+    drag = { x: event.clientX, y: event.clientY, center };
+    canvas.classList.add('dragging');
+    if (pointers.size === 2) {
+      suppressClick = true;
+      const points = [...pointers.values()];
+      pinch = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+    }
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!pointers.has(event.pointerId)) return;
+    if (drag && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) suppressClick = true;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) {
+      const points = [...pointers.values()];
+      const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+      if (pinch > 0) zoomAt(distance / pinch, (points[0].x + points[1].x) / 2);
+      pinch = distance;
+    } else if (drag && zoom > 1) {
+      center = drag.center - (event.clientX - drag.x) / (geometry().plotWidth * zoom);
+      invalidate();
+    }
+  });
+  function releasePointer(event) {
+    pointers.delete(event.pointerId);
+    pinch = null;
+    if (!pointers.size) { drag = null; canvas.classList.remove('dragging'); }
+    else { const point = [...pointers.values()][0]; drag = { x: point.x, y: point.y, center }; }
+  }
+  canvas.addEventListener('pointerup', releasePointer);
+  canvas.addEventListener('pointercancel', releasePointer);
+  document.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.target.matches('input, button, select, textarea')) return;
+    if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
+    if (event.key.toLowerCase() === 'r') restart();
+    if (event.key.toLowerCase() === 'l') { connected = !connected; invalidate(); }
+    if (event.key.toLowerCase() === 'f') fullscreen();
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && frames.length) {
+      event.preventDefault();
+      time = Math.max(frames[0].time, Math.min(frames.at(-1).time, time + (event.key === 'ArrowRight' ? 0.1 : -0.1)));
+      setPlaying(false);
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    previousTimestamp = null;
+    if (document.hidden) { cancelAnimationFrame(animationId); animationId = 0; }
+    else invalidate();
+  });
+  new ResizeObserver(resize).observe(canvas);
+  setPlaying(playing);
+  resize();
+
+  function failed() {
+    loading.hidden = true;
+    errorMessage.textContent = 'The animation could not start. Please reload this page.';
+    errorMessage.hidden = false;
+    setPlaying(false);
+    if (worker) worker.terminate();
+    if (workerUrl) URL.revokeObjectURL(workerUrl);
+  }
+  try {
+    const source = document.querySelector('#sheet-engine').textContent + '\n' + document.querySelector('#sheet-worker').textContent;
+    workerUrl = URL.createObjectURL(new Blob([source], { type: 'application/javascript' }));
+    worker = new Worker(workerUrl);
+    URL.revokeObjectURL(workerUrl);
+    worker.onmessage = event => {
+      if (event.data.generation !== generation) return;
+      pending = false;
+      for (const frame of event.data.frames) {
+        frames.push(frame);
+      }
+      if (frames.length > historyFrames) frames.splice(0, frames.length - historyFrames);
+      time = Math.max(time, frames[0].time);
+      if (!ready) previousTimestamp = null;
+      ready = true;
+      loading.hidden = true;
+      invalidate();
+    };
+    worker.onerror = failed;
+    pending = true;
+    worker.postMessage({ type: 'init', seed: freshSeed(), count, dt: 0.002, stepsPerFrame: 20, batchSize: 24, generation });
+  } catch (_) { failed(); }
+})();
+</script>
+</body>
+</html>
