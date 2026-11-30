@@ -24,7 +24,7 @@
 html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 body { background: var(--background); font-family: system-ui, sans-serif; }
 #scene { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; }
-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: pointer; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: default; }
 canvas:focus { outline: none; }
 canvas:focus-visible { outline: 1px solid var(--control); outline-offset: -2px; }
 canvas.dragging { cursor: grabbing; }
@@ -41,7 +41,7 @@ canvas.dragging { cursor: grabbing; }
 </head>
 <body>
   <main id="scene" aria-label="One-dimensional gravitational phase space">
-    <canvas id="canvas" tabindex="0" aria-label="A cold phase-space sheet in the upper three quarters and its projected one-dimensional density in the bottom quarter. Red particles mark the initial density peaks and are tracked in both views. Density uses a fixed logarithmic vertical scale. Click or press Space to pause or play."></canvas>
+    <canvas id="canvas" tabindex="0" aria-label="A cold phase-space sheet in the upper three quarters and its projected one-dimensional density in the bottom quarter. Red particles mark the initial density peaks and are tracked in both views. Density uses a fixed logarithmic vertical scale. Press Space to pause or play."></canvas>
     <div class="scale-factor" id="scale-factor" aria-label="Cosmic scale factor" hidden></div>
     <div class="loading" id="loading" role="status" aria-live="polite"><span></span><span class="sr-only">Preparing the animation</span></div>
     <p id="error" role="alert" hidden></p>
@@ -2284,7 +2284,7 @@ if (typeof module !== 'undefined') module.exports = { PeriodicDensityEstimator, 
   let peakParticleIds = [], initialScaleFactor = null, endTime = null, complete = false;
   let previousTimestamp = null;
   let dirty = true, animationId = 0;
-  let drag = null, pinch = null, suppressClick = false;
+  let drag = null, pinch = null;
   let worker, workerUrl;
 
   root.classList.toggle('dark', params.has('dark'));
@@ -2549,7 +2549,6 @@ if (typeof module !== 'undefined') module.exports = { PeriodicDensityEstimator, 
     } catch (_) {  }
   }
 
-  canvas.addEventListener('click', () => { if (!suppressClick) togglePlayback(); });
   canvas.addEventListener('dblclick', () => { center = 0.5; zoom = 1; invalidate(); });
 
   function zoomAt(factor, screenX) {
@@ -2566,20 +2565,17 @@ if (typeof module !== 'undefined') module.exports = { PeriodicDensityEstimator, 
     zoomAt(Math.exp(-event.deltaY * 0.0015), event.offsetX);
   }, { passive: false });
   canvas.addEventListener('pointerdown', event => {
-    if (pointers.size === 0) suppressClick = false;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     canvas.setPointerCapture(event.pointerId);
     drag = { x: event.clientX, y: event.clientY, center };
     canvas.classList.add('dragging');
     if (pointers.size === 2) {
-      suppressClick = true;
       const points = [...pointers.values()];
       pinch = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
     }
   });
   canvas.addEventListener('pointermove', event => {
     if (!pointers.has(event.pointerId)) return;
-    if (drag && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) suppressClick = true;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size === 2) {
       const points = [...pointers.values()];
