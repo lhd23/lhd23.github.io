@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="A cold phase-space sheet evolving under periodic one-dimensional gravity.">
-  <meta name="theme-color" content="#ffffff">
-  <title>Cold initial conditions — phase mixing</title>
+  <meta name="description" content="One cold collisionless phase-space sheet with each particle permanently coloured by its initial position using the viridis colour map.">
+  <meta name="theme-color" content="#101113">
+  <title>Phase mixing in 1D · Viridis colours</title>
   <style>:root {
   color-scheme: light;
   --background: #ffffff;
@@ -38,7 +38,7 @@ canvas.dragging { cursor: grabbing; }
 </head>
 <body>
   <main id="scene" aria-label="One-dimensional gravitational phase space">
-    <canvas id="canvas" tabindex="0" aria-label="One initially single-stream cold sheet with Lambda-CDM-spectrum fluctuations evolving under one-dimensional gravity. A square view is cropped to the viewport. Press Space to pause or play."></canvas>
+    <canvas id="canvas" tabindex="0" aria-label="One initially single-stream cold sheet with Lambda-CDM-spectrum fluctuations evolving under one-dimensional gravity. All particles are coloured from purple through blue and green to yellow in their initial Lagrangian order. Each particle retains its colour throughout the evolution. A square view is cropped to the viewport. Press Space to pause or play."></canvas>
     <div class="loading" id="loading" role="status" aria-live="polite"><span></span><span class="sr-only">Preparing the animation</span></div>
     <p id="error" role="alert" hidden></p>
     <noscript>This animation needs JavaScript enabled.</noscript>
@@ -1863,7 +1863,7 @@ canvas.dragging { cursor: grabbing; }
     }
   ]
 };
-
+/* Periodic Newtonian mass sheets, in units L = 4 pi G rho_bar = 1. */
 function createSeededRandom(seed) {
   let state = seed >>> 0;
   return function random() {
@@ -1894,7 +1894,7 @@ function createColdModes(seed) {
       : (0.0018 + 0.0015 * random()) / Math.pow(k, 1.5);
     return [k, amplitude, 2 * Math.PI * random()];
   });
-
+  // Bound the initial Jacobian away from zero for every random realization.
   const gradientBound = modes.reduce((sum, [k, amplitude]) => sum + 2 * Math.PI * k * amplitude, 0);
   const scale = Math.min(1, 0.22 / gradientBound);
   return modes.map(([k, amplitude, phase]) => [k, amplitude * scale, phase]);
@@ -1936,8 +1936,8 @@ class SheetSimulation {
       mean += wrapped[i];
     }
     mean /= n;
-
-
+    // Adjacent time steps have nearly sorted ranks. Bound insertion work and
+    // fall back to the built-in sort during very dense crossings.
     let moves = 0;
     for (let j = 1; j < n; j++) {
       const id = order[j];
@@ -1954,8 +1954,8 @@ class SheetSimulation {
         break;
       }
     }
-
-
+    // F_i = N^-1 sum_j [s_ij - sign(s_ij)/2], for wrapped differences s_ij.
+    // Average the ranks of exact ties: coincident sheets exert zero mutual force.
     for (let rank = 0; rank < n;) {
       let end = rank + 1;
       while (end < n && wrapped[order[end]] === wrapped[order[rank]]) end++;
@@ -2041,8 +2041,8 @@ class LcdmSheetSimulation extends SheetSimulation {
         this.initialLinearDensity[i] = density;
         maximumDensity = Math.max(maximumDensity, density);
       }
-
-
+      // Lipschitz bound controls the continuous curve between the sample points.
+      // Reject already-crossed draws; do not renormalize a Gaussian realization.
       const jacobianBound = 1 - maximumDensity - derivativeBound / (2 * count);
       if (jacobianBound > 0) {
         this.modes = modes;
@@ -2101,9 +2101,268 @@ self.onmessage = event => {
   self.postMessage({ type: 'frames', generation, frames }, frames.flatMap(frame => frame.sheets.map(sheet => sheet.buffer)));
 };
 </script>
-  <script>(() => {
+  <script>const VIRIDIS = [
+  "#440154",
+  "#440256",
+  "#450457",
+  "#450559",
+  "#46075a",
+  "#46085c",
+  "#460a5d",
+  "#460b5e",
+  "#470d60",
+  "#470e61",
+  "#471063",
+  "#471164",
+  "#471365",
+  "#481467",
+  "#481668",
+  "#481769",
+  "#48186a",
+  "#481a6c",
+  "#481b6d",
+  "#481c6e",
+  "#481d6f",
+  "#481f70",
+  "#482071",
+  "#482173",
+  "#482374",
+  "#482475",
+  "#482576",
+  "#482677",
+  "#482878",
+  "#482979",
+  "#472a7a",
+  "#472c7a",
+  "#472d7b",
+  "#472e7c",
+  "#472f7d",
+  "#46307e",
+  "#46327e",
+  "#46337f",
+  "#463480",
+  "#453581",
+  "#453781",
+  "#453882",
+  "#443983",
+  "#443a83",
+  "#443b84",
+  "#433d84",
+  "#433e85",
+  "#423f85",
+  "#424086",
+  "#424186",
+  "#414287",
+  "#414487",
+  "#404588",
+  "#404688",
+  "#3f4788",
+  "#3f4889",
+  "#3e4989",
+  "#3e4a89",
+  "#3e4c8a",
+  "#3d4d8a",
+  "#3d4e8a",
+  "#3c4f8a",
+  "#3c508b",
+  "#3b518b",
+  "#3b528b",
+  "#3a538b",
+  "#3a548c",
+  "#39558c",
+  "#39568c",
+  "#38588c",
+  "#38598c",
+  "#375a8c",
+  "#375b8d",
+  "#365c8d",
+  "#365d8d",
+  "#355e8d",
+  "#355f8d",
+  "#34608d",
+  "#34618d",
+  "#33628d",
+  "#33638d",
+  "#32648e",
+  "#32658e",
+  "#31668e",
+  "#31678e",
+  "#31688e",
+  "#30698e",
+  "#306a8e",
+  "#2f6b8e",
+  "#2f6c8e",
+  "#2e6d8e",
+  "#2e6e8e",
+  "#2e6f8e",
+  "#2d708e",
+  "#2d718e",
+  "#2c718e",
+  "#2c728e",
+  "#2c738e",
+  "#2b748e",
+  "#2b758e",
+  "#2a768e",
+  "#2a778e",
+  "#2a788e",
+  "#29798e",
+  "#297a8e",
+  "#297b8e",
+  "#287c8e",
+  "#287d8e",
+  "#277e8e",
+  "#277f8e",
+  "#27808e",
+  "#26818e",
+  "#26828e",
+  "#26828e",
+  "#25838e",
+  "#25848e",
+  "#25858e",
+  "#24868e",
+  "#24878e",
+  "#23888e",
+  "#23898e",
+  "#238a8d",
+  "#228b8d",
+  "#228c8d",
+  "#228d8d",
+  "#218e8d",
+  "#218f8d",
+  "#21908d",
+  "#21918c",
+  "#20928c",
+  "#20928c",
+  "#20938c",
+  "#1f948c",
+  "#1f958b",
+  "#1f968b",
+  "#1f978b",
+  "#1f988b",
+  "#1f998a",
+  "#1f9a8a",
+  "#1e9b8a",
+  "#1e9c89",
+  "#1e9d89",
+  "#1f9e89",
+  "#1f9f88",
+  "#1fa088",
+  "#1fa188",
+  "#1fa187",
+  "#1fa287",
+  "#20a386",
+  "#20a486",
+  "#21a585",
+  "#21a685",
+  "#22a785",
+  "#22a884",
+  "#23a983",
+  "#24aa83",
+  "#25ab82",
+  "#25ac82",
+  "#26ad81",
+  "#27ad81",
+  "#28ae80",
+  "#29af7f",
+  "#2ab07f",
+  "#2cb17e",
+  "#2db27d",
+  "#2eb37c",
+  "#2fb47c",
+  "#31b57b",
+  "#32b67a",
+  "#34b679",
+  "#35b779",
+  "#37b878",
+  "#38b977",
+  "#3aba76",
+  "#3bbb75",
+  "#3dbc74",
+  "#3fbc73",
+  "#40bd72",
+  "#42be71",
+  "#44bf70",
+  "#46c06f",
+  "#48c16e",
+  "#4ac16d",
+  "#4cc26c",
+  "#4ec36b",
+  "#50c46a",
+  "#52c569",
+  "#54c568",
+  "#56c667",
+  "#58c765",
+  "#5ac864",
+  "#5cc863",
+  "#5ec962",
+  "#60ca60",
+  "#63cb5f",
+  "#65cb5e",
+  "#67cc5c",
+  "#69cd5b",
+  "#6ccd5a",
+  "#6ece58",
+  "#70cf57",
+  "#73d056",
+  "#75d054",
+  "#77d153",
+  "#7ad151",
+  "#7cd250",
+  "#7fd34e",
+  "#81d34d",
+  "#84d44b",
+  "#86d549",
+  "#89d548",
+  "#8bd646",
+  "#8ed645",
+  "#90d743",
+  "#93d741",
+  "#95d840",
+  "#98d83e",
+  "#9bd93c",
+  "#9dd93b",
+  "#a0da39",
+  "#a2da37",
+  "#a5db36",
+  "#a8db34",
+  "#aadc32",
+  "#addc30",
+  "#b0dd2f",
+  "#b2dd2d",
+  "#b5de2b",
+  "#b8de29",
+  "#bade28",
+  "#bddf26",
+  "#c0df25",
+  "#c2df23",
+  "#c5e021",
+  "#c8e020",
+  "#cae11f",
+  "#cde11d",
+  "#d0e11c",
+  "#d2e21b",
+  "#d5e21a",
+  "#d8e219",
+  "#dae319",
+  "#dde318",
+  "#dfe318",
+  "#e2e418",
+  "#e5e419",
+  "#e7e419",
+  "#eae51a",
+  "#ece51b",
+  "#efe51c",
+  "#f1e51d",
+  "#f4e61e",
+  "#f6e620",
+  "#f8e621",
+  "#fbe723",
+  "#fde725"
+];
+(() => {
   'use strict';
   const params = new URLSearchParams(location.search);
+  const dark = params.has('dark') || !params.has('light');
   const root = document.documentElement;
   const canvas = document.querySelector('#canvas');
   const ctx = canvas.getContext('2d', { alpha: true });
@@ -2111,6 +2370,11 @@ self.onmessage = event => {
   const errorMessage = document.querySelector('#error');
   const count = 8192;
   const sheetCount = 1;
+  const colorGroups = VIRIDIS.map((color, group) => ({
+    start: Math.floor(group * count / VIRIDIS.length),
+    size: Math.floor((group + 1) * count / VIRIDIS.length) - Math.floor(group * count / VIRIDIS.length),
+    color,
+  }));
   const frameInterval = 0.04;
   const historyFrames = 600;
   const simulationRate = 12.5 / 27;
@@ -2124,16 +2388,15 @@ self.onmessage = event => {
   let connected = params.has('sheet');
   let ready = false, pending = false;
   let width = 0, height = 0, pixelRatio = 1;
-  let ink = '', zoom = 1, center = 0.5;
+  let zoom = 1, center = 0.5;
   let previousTimestamp = null;
   let dirty = true, animationId = 0;
   let drag = null, pinch = null;
   let worker, workerUrl;
 
-  root.classList.toggle('dark', params.has('dark'));
+  root.classList.toggle('dark', dark);
   root.classList.toggle('transparent', params.has('transparent'));
-  ink = getComputedStyle(root).getPropertyValue('--ink').trim();
-  document.querySelector('meta[name="theme-color"]').content = params.has('dark') ? '#101113' : '#ffffff';
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#101113' : '#ffffff';
 
   function invalidate() {
     dirty = true;
@@ -2159,8 +2422,8 @@ self.onmessage = event => {
   }
 
   function geometry() {
-
-
+    // A square scene uses one uniform scale, like object-fit: cover. The
+    // viewport clips its excess height or width rather than stretching it.
     const side = Math.max(width, height);
     return { left: (width - side) / 2, plotWidth: side, midY: height / 2, scaleY: side / (2 * velocityLimit) };
   }
@@ -2196,19 +2459,24 @@ self.onmessage = event => {
     ctx.rect(0, 0, width, height);
     ctx.clip();
     if (connected) {
-      ctx.beginPath();
-      for (let i = 0; i <= count; i++) {
-        const j = i % count, previous = (i + count - 1) % count;
-        if (i === 0 || Math.abs(positionsX[j] - positionsX[previous]) > plotWidth * zoom * 0.5) ctx.moveTo(positionsX[j], positionsY[j]);
-        else ctx.lineTo(positionsX[j], positionsY[j]);
-      }
-      ctx.strokeStyle = ink;
       ctx.globalAlpha = 0.2;
       ctx.lineWidth = 0.6;
-      ctx.stroke();
+      for (const { start, size, color } of colorGroups) {
+        ctx.beginPath();
+        for (let k = 0; k <= size; k++) {
+          const i = (start + k) % count, previous = (i + count - 1) % count;
+          if (k === 0 || Math.abs(positionsX[i] - positionsX[previous]) > plotWidth * zoom * 0.5) ctx.moveTo(positionsX[i], positionsY[i]);
+          else ctx.lineTo(positionsX[i], positionsY[i]);
+        }
+        ctx.strokeStyle = color;
+        ctx.stroke();
+      }
     }
+    for (const { start, size, color } of colorGroups) drawParticles(start, size, color, pointRadius);
+    ctx.restore();
+  }
 
-
+  function drawParticles(start, size, color, pointRadius) {
     const mergeDistance = pointRadius * 1.2;
     ctx.beginPath();
     let run = [], distance = 0;
@@ -2223,31 +2491,33 @@ self.onmessage = event => {
       }
       run = [];
     }
-    for (let i = 0; i <= count; i++) {
-      const j = i % count, previous = (i + count - 1) % count;
-      const x = positionsX[j], y = positionsY[j];
+    const last = size - 1;
+    for (let k = 0; k <= last; k++) {
+      const i = (start + k) % count, previous = (i + count - 1) % count;
+      const x = positionsX[i], y = positionsY[i];
       const gap = Math.hypot(x - positionsX[previous], y - positionsY[previous]);
-      if (i === 0 || gap > mergeDistance) {
-        const last = run.at(-1);
-        if (i > 0 && last && (last[0] !== positionsX[previous] || last[1] !== positionsY[previous])) run.push([positionsX[previous], positionsY[previous]]);
+      if (k === 0 || gap > mergeDistance) {
+        const endpoint = run.at(-1);
+        if (k > 0 && endpoint && (endpoint[0] !== positionsX[previous] || endpoint[1] !== positionsY[previous])) run.push([positionsX[previous], positionsY[previous]]);
         flushRun();
         run.push([x, y]);
         distance = 0;
       } else {
         distance += gap;
-        if (distance >= 2 || i === count) { run.push([x, y]); distance = 0; }
+        if (distance >= 2 || k === last) { run.push([x, y]); distance = 0; }
       }
     }
     flushRun();
-    ctx.strokeStyle = ink;
+    ctx.strokeStyle = color;
     ctx.globalAlpha = 1;
     ctx.lineWidth = 1.5 * pointRadius;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.stroke();
-    ctx.fillStyle = ink;
+    ctx.fillStyle = color;
     ctx.beginPath();
-    for (let i = 0; i < count; i++) {
+    for (let k = 0; k < size; k++) {
+      const i = (start + k) % count;
       const x = positionsX[i], y = positionsY[i];
       if (x < -2 || x > width + 2 || y < -2 || y > height + 2) continue;
       const previous = (i + count - 1) % count, next = (i + 1) % count;
@@ -2257,7 +2527,6 @@ self.onmessage = event => {
       ctx.arc(x, y, pointRadius, 0, Math.PI * 2);
     }
     ctx.fill();
-    ctx.restore();
   }
 
   function draw() {
@@ -2305,7 +2574,7 @@ self.onmessage = event => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else if (root.requestFullscreen) await root.requestFullscreen();
-    } catch (_) {  }
+    } catch (_) { /* Embedded pages may disallow fullscreen. */ }
   }
 
   canvas.addEventListener('dblclick', () => { center = 0.5; zoom = 1; invalidate(); });
