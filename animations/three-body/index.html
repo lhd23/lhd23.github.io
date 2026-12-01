@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>Three bodies</title>
+  <script>
+    try {
+      if (localStorage.getItem('three-body-theme') === 'dark') {
+        document.documentElement.dataset.theme = 'dark';
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', '#000000');
+      }
+    } catch {}
+  </script>
+  <style>
+    :root { --background: #fff; color-scheme: light; }
+    :root[data-theme="dark"] { --background: #000; color-scheme: dark; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: var(--background); }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="universe" aria-label="Three gravitating bodies in the centre-of-mass frame. Left and right arrow keys change playback speed. D toggles dark mode. 8 restarts in the figure-eight orbit."></canvas>
+  <script type="module">/* Newtonian planar three-body dynamics. Units: G = m1 = m2 = m3 = 1. */
+const RTOL = 2e-10;
+const ATOL = 2e-12;
+const A = [[], [1/5], [3/40, 9/40], [44/45, -56/15, 32/9],
+  [19372/6561, -25360/2187, 64448/6561, -212/729],
+  [9017/3168, -355/33, 46732/5247, 49/176, -5103/18656],
+  [35/384, 0, 500/1113, 125/192, -2187/6784, 11/84]];
+const B4 = [5179/57600, 0, 7571/16695, 393/640, -92097/339200, 187/2100, 1/40];
+
+function randomGenerator(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t ^= t + Math.imul(t ^ t >>> 7, 61 | t);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function recenter(y) {
+  for (let c = 0; c < 4; c++) {
+    const mean = (y[c] + y[4+c] + y[8+c]) / 3;
+    for (let i = 0; i < 3; i++) y[4*i+c] -= mean;
+  }
+  return y;
+}
+
+function invariants(y) {
+  let kinetic = 0, potential = 0, angular = 0;
+  const momentum = [0, 0], center = [0, 0];
+  for (let i = 0; i < 3; i++) {
+    const k = 4*i;
+    kinetic += (y[k+2]**2 + y[k+3]**2)/2;
+    angular += y[k]*y[k+3] - y[k+1]*y[k+2];
+    momentum[0] += y[k+2]; momentum[1] += y[k+3];
+    center[0] += y[k]/3; center[1] += y[k+1]/3;
+    for (let j = i+1; j < 3; j++) potential -= 1/Math.hypot(y[4*j]-y[k], y[4*j+1]-y[k+1]);
+  }
+  return { kinetic, potential, energy: kinetic+potential, angular, momentum, center, q: kinetic/-potential };
+}
+
+function initialConditions(seed, mode = 'compact', q = 0.5) {
+  const random = randomGenerator(seed);
+  const gaussian = () => Math.sqrt(-2*Math.log(Math.max(random(), 1e-15)))*Math.cos(2*Math.PI*random());
+  let y = new Float64Array(12);
+  if (mode === 'compact') {
+    for (let tries = 0; tries < 1000; tries++) {
+      for (let i = 0; i < 3; i++) {
+        const radius = Math.sqrt(random()), theta = 2*Math.PI*random();
+        y[4*i] = radius*Math.cos(theta); y[4*i+1] = radius*Math.sin(theta);
+      }
+      recenter(y);
+      const scale = Math.sqrt((y[0]**2+y[1]**2+y[4]**2+y[5]**2+y[8]**2+y[9]**2)/3);
+      if (scale < 1e-8) continue;
+      for (let i = 0; i < 3; i++) { y[4*i] /= scale; y[4*i+1] /= scale; }
+      const distances = [Math.hypot(y[0]-y[4], y[1]-y[5]), Math.hypot(y[0]-y[8], y[1]-y[9]), Math.hypot(y[4]-y[8], y[5]-y[9])];
+      if (Math.min(...distances) > 0.7 && Math.max(...distances)/Math.min(...distances) < 2.2) break;
+    }
+    for (let i = 0; i < 3; i++) { y[4*i+2] = gaussian(); y[4*i+3] = gaussian(); }
+    recenter(y);
+    const v = invariants(y), factor = Math.sqrt(q*(-v.potential)/v.kinetic);
+    for (let i = 0; i < 3; i++) { y[4*i+2] *= factor; y[4*i+3] *= factor; }
+  } else if (mode === 'hierarchical') {
+    // Circular osculating Jacobi orbits, with a well-separated outer companion.
+    const inner = 0.7 + 0.3*random(), outer = inner*(9 + 3*random());
+    const alpha = 2*Math.PI*random(), beta = 2*Math.PI*random();
+    const direction = random() < 0.5 ? -1 : 1;
+    const rx = outer*Math.cos(beta), ry = outer*Math.sin(beta);
+    const wx = -Math.sqrt(3/outer)*Math.sin(beta)*direction, wy = Math.sqrt(3/outer)*Math.cos(beta)*direction;
+    const ix = inner*Math.cos(alpha), iy = inner*Math.sin(alpha);
+    const ux = -Math.sqrt(2/inner)*Math.sin(alpha), uy = Math.sqrt(2/inner)*Math.cos(alpha);
+    y.set([-rx/3-ix/2, -ry/3-iy/2, -wx/3-ux/2, -wy/3-uy/2,
+      -rx/3+ix/2, -ry/3+iy/2, -wx/3+ux/2, -wy/3+uy/2,
+      2*rx/3, 2*ry/3, 2*wx/3, 2*wy/3]);
+  } else {
+    // Chenciner–Montgomery figure-eight orbit, period approximately 6.3259.
+    y.set([-0.97000436, 0.24308753, 0.466203685, 0.43236573,
+      0.97000436, -0.24308753, 0.466203685, 0.43236573,
+      0, 0, -0.93240737, -0.86473146]);
+    const theta = 2*Math.PI*random(), c = Math.cos(theta), s = Math.sin(theta);
+    for (let i = 0; i < 6; i++) {
+      const x = y[2*i], z = y[2*i+1]; y[2*i] = c*x-s*z; y[2*i+1] = s*x+c*z;
+    }
+  }
+  return recenter(y);
+}
+
+// Levi-Civita coordinates r=(u_x+i u_y)^2 and dt/ds=|u|^2 remove the
+// selected binary's force singularity. Its regularized Hamiltonian is
+// K=|p|^2-1+|u|^2(H_outer-E_cm), with p=du/ds.
+function regularDerivative(y, out, energy) {
+  const ux=y[0], uy=y[1], rho=ux*ux+uy*uy;
+  const rx=ux*ux-uy*uy, ry=2*ux*uy, sx=y[4], sy=y[5];
+  const ax=sx+rx/2, ay=sy+ry/2, bx=sx-rx/2, by=sy-ry/2;
+  const a=Math.hypot(ax,ay), b=Math.hypot(bx,by);
+  const ia=1/(a*a*a), ib=1/(b*b*b), fx=bx*ib-ax*ia, fy=by*ib-ay*ia;
+  const halfEnergy=energy-(y[6]**2+y[7]**2)/3+1/a+1/b;
+  out[0]=y[2]; out[1]=y[3];
+  out[2]=halfEnergy*ux+rho*(ux*fx+uy*fy)/2;
+  out[3]=halfEnergy*uy+rho*(-uy*fx+ux*fy)/2;
+  out[4]=rho*y[6]; out[5]=rho*y[7];
+  out[6]=-1.5*rho*(ax*ia+bx*ib); out[7]=-1.5*rho*(ay*ia+by*ib);
+  out[8]=rho;
+}
+
+class Simulation {
+  constructor(y) {
+    this.y = Float64Array.from(y); this.initial = Float64Array.from(y);
+    this.t = 0; this.h = 0.002; this.steps = 0; this.rejected = 0;
+    this.start = invariants(y); this.maxEnergyError = 0;
+    this.k = Array.from({ length: 7 }, () => new Float64Array(9));
+    this.work = new Float64Array(9); this.next = new Float64Array(9);
+    this.localError = new Float64Array(9);
+    this.relative = new Float64Array(8);
+    this.regular = new Float64Array(9);
+    this.centerEnergy=(this.start.momentum[0]**2+this.start.momentum[1]**2)/6;
+    this.internalEnergy=this.start.energy-this.centerEnergy;
+    this.pair = [0,1]; this.third = 2;
+    this.timeCompensation = 0;
+    this.setPair(0,1);
+  }
+  setPair(i,j) {
+    const k=3-i-j, y=this.y;
+    this.pair=[i,j]; this.third=k;
+    for(let c=0;c<4;c++) {
+      this.relative[c]=y[4*j+c]-y[4*i+c];
+      this.relative[4+c]=y[4*k+c]-(y[4*i+c]+y[4*j+c])/2;
+    }
+    const q=this.relative, z=this.regular, r=Math.hypot(q[0],q[1]);
+    if(q[0]>=0) {
+      z[0]=Math.sqrt((r+q[0])/2); z[1]=q[1]/(2*z[0]);
+    } else {
+      z[1]=(q[1]<0?-1:1)*Math.sqrt((r-q[0])/2); z[0]=q[1]/(2*z[1]);
+    }
+    z[2]=(z[0]*q[2]+z[1]*q[3])/2;
+    z[3]=(-z[1]*q[2]+z[0]*q[3])/2;
+    for(let c=4;c<8;c++)z[c]=q[c];
+    z[8]=0;
+  }
+  updateRelative() {
+    const q=this.relative, z=this.regular, rho=z[0]**2+z[1]**2;
+    q[0]=z[0]**2-z[1]**2; q[1]=2*z[0]*z[1];
+    q[2]=2*(z[0]*z[2]-z[1]*z[3])/rho;
+    q[3]=2*(z[1]*z[2]+z[0]*z[3])/rho;
+    for(let c=4;c<8;c++)q[c]=z[c];
+  }
+  syncPositions() {
+    const [i,j]=this.pair, k=this.third, q=this.relative;
+    for(let c=0;c<4;c++) {
+      const center=c<2 ? this.start.center[c]+this.start.momentum[c]*this.t/3 : this.start.momentum[c-2]/3;
+      this.y[4*i+c]=center-q[4+c]/3-q[c]/2;
+      this.y[4*j+c]=center-q[4+c]/3+q[c]/2;
+      this.y[4*k+c]=center+2*q[4+c]/3;
+    }
+  }
+  step(maxH = 0.025) {
+    const q=this.relative;
+    const distances=[Math.hypot(q[0],q[1]),Math.hypot(q[4]+q[0]/2,q[5]+q[1]/2),Math.hypot(q[4]-q[0]/2,q[5]-q[1]/2)];
+    // Keep the tight pair in its own coordinate instead of subtracting large absolute positions.
+    if(Math.min(distances[1],distances[2])<0.8*distances[0]) {
+      const [i,j]=this.pair, k=this.third;
+      this.setPair(distances[1]<distances[2]?i:j,k);
+    }
+    const z=this.regular;
+    z[8]=0;
+    let h = Math.min(this.h,0.05,maxH/Math.max(z[0]**2+z[1]**2,1e-30));
+    for (let retry = 0; retry < 40; retry++) {
+      if (!(h>0) || !Number.isFinite(h)) throw new Error('Close encounter reached the numerical resolution limit. Restart or choose a new seed.');
+      regularDerivative(z, this.k[0],this.internalEnergy);
+      for (let stage = 1; stage < 7; stage++) {
+        for (let n = 0; n < 9; n++) {
+          let sum = 0;
+          for (let j = 0; j < stage; j++) sum += A[stage][j]*this.k[j][n];
+          this.work[n] = z[n] + h*sum;
+        }
+        regularDerivative(this.work, this.k[stage],this.internalEnergy);
+      }
+      let error = 0;
+      for (let n = 0; n < 9; n++) {
+        this.next[n] = this.work[n];
+        let difference=0;
+        for (let j=0;j<7;j++) difference+=((A[6][j]||0)-B4[j])*this.k[j][n];
+        this.localError[n]=h*difference;
+      }
+      for(let n=0;n<8;n+=2) {
+        const length=Math.max(Math.hypot(z[n],z[n+1]),Math.hypot(this.next[n],this.next[n+1]));
+        const tolerance=ATOL+RTOL*length;
+        error+=(this.localError[n]**2+this.localError[n+1]**2)/(tolerance*tolerance);
+      }
+      error+=this.localError[8]**2/(ATOL+RTOL*maxH)**2;
+      // Project only the small numerical defect of K=0; it must also satisfy
+      // the local error tolerance. This avoids cancellation of huge energies at pericentre.
+      const next=this.next, rho=next[0]**2+next[1]**2;
+      const rx=next[0]**2-next[1]**2, ry=2*next[0]*next[1];
+      const halfEnergy=this.internalEnergy-(next[6]**2+next[7]**2)/3
+        +1/Math.hypot(next[4]+rx/2,next[5]+ry/2)+1/Math.hypot(next[4]-rx/2,next[5]-ry/2);
+      const targetP2=1+halfEnergy*rho, p2=next[2]**2+next[3]**2;
+      error+=(targetP2-p2)**2/(ATOL+RTOL*Math.max(1,p2))**2;
+      error = Math.sqrt(error/10);
+      if (!Number.isFinite(error)) throw new Error('The trajectory exceeded numerical resolution. Choose a new seed.');
+      if(next[8]>maxH*(1+1e-12)) {
+        h*=Math.max(0.1,0.9*maxH/next[8]); this.rejected++; continue;
+      }
+      if(targetP2<0 || !(p2>0)) {h*=0.5;this.rejected++;continue;}
+      const factor = error === 0 ? 4 : Math.min(4, Math.max(0.15, 0.9*error**(-0.2)));
+      if (error <= 1) {
+        const projection=Math.sqrt(targetP2/p2);
+        next[2]*=projection; next[3]*=projection;
+        z.set(next); this.updateRelative();
+        const dt=next[8], increment=dt-this.timeCompensation, nextTime=this.t+increment;
+        this.timeCompensation=(nextTime-this.t)-increment; this.t=nextTime;
+        this.syncPositions(); this.steps++; this.h = Math.min(0.05, h*factor);
+        return dt;
+      }
+      this.rejected++; h *= factor;
+    }
+    throw new Error('The integrator could not resolve this close encounter. Choose a new seed.');
+  }
+  diagnostics() {
+    const q=this.relative, v=invariants(this.y);
+    v.kinetic=(q[2]**2+q[3]**2)/4+(q[6]**2+q[7]**2)/3+(this.start.momentum[0]**2+this.start.momentum[1]**2)/6;
+    v.potential=-1/Math.hypot(q[0],q[1])-1/Math.hypot(q[4]+q[0]/2,q[5]+q[1]/2)-1/Math.hypot(q[4]-q[0]/2,q[5]-q[1]/2);
+    v.energy=v.kinetic+v.potential; v.q=v.kinetic/-v.potential;
+    const energyError = Math.abs((v.energy-this.start.energy)/this.start.energy);
+    this.maxEnergyError = Math.max(this.maxEnergyError, energyError);
+    return { ...v, energyError, maxEnergyError: this.maxEnergyError };
+  }
+  escapeCandidate() {
+    // A finite-time diagnostic, not a proof of asymptotic escape.
+    for (let i = 0; i < 3; i++) {
+      const j = (i+1)%3, k = (i+2)%3, y = this.y;
+      const binaryR = Math.hypot(y[4*j]-y[4*k], y[4*j+1]-y[4*k+1]);
+      const bv2 = (y[4*j+2]-y[4*k+2])**2+(y[4*j+3]-y[4*k+3])**2;
+      if (bv2/2-2/binaryR >= 0) continue;
+      const dx = y[4*i]-(y[4*j]+y[4*k])/2, dy = y[4*i+1]-(y[4*j+1]+y[4*k+1])/2;
+      const vx = y[4*i+2]-(y[4*j+2]+y[4*k+2])/2, vy = y[4*i+3]-(y[4*j+3]+y[4*k+3])/2;
+      const r = Math.hypot(dx, dy), energy = (vx*vx+vy*vy)/2-3/r;
+      const axis = -1/(bv2/2-2/binaryR);
+      if (r > 20*Math.max(binaryR, axis) && r > 12 && dx*vx+dy*vy > 0 && energy > 0) return { index: i, pair: [j,k], distance: r, energy };
+    }
+    return null;
+  }
+}
+
+
+const canvas = document.getElementById('universe');
+const context = canvas.getContext('2d');
+const colors = ['#ef4444', '#3b82f6', '#22c55e'];
+const rgbColors = colors.map(color => [1, 3, 5].map(offset => parseInt(color.slice(offset, offset+2), 16)));
+const randomSeed = crypto.getRandomValues(new Uint32Array(1))[0];
+let simulation = new Simulation(initialConditions(randomSeed, 'compact', 0.50));
+let frameOrigin = simulation.start.center;
+let frameVelocity = simulation.start.momentum.map(value => value / 3);
+const trailDuration = 20;
+const trailOpacity = 0.65;
+const trailWidth = 1.6;
+const maxTrailSamples = 6000;
+const viewSpan = 8;
+const frameBudgetMs = 11;
+const energyErrorLimit = 1e-4;
+const trails = Array.from({ length: 3 }, (_, i) => [sample(i)]);
+let width, height, scale;
+let speed = 4;
+let darkMode = document.documentElement.dataset.theme === 'dark';
+let lastTimestamp = null;
+let lastSample = 0;
+let lastDiagnostic = 0;
+let running = true;
+
+function sample(i) {
+  return {
+    x: simulation.y[4*i] - frameOrigin[0] - frameVelocity[0]*simulation.t,
+    y: simulation.y[4*i+1] - frameOrigin[1] - frameVelocity[1]*simulation.t,
+    t: simulation.t,
+  };
+}
+
+function resetSimulation(mode) {
+  simulation = new Simulation(initialConditions(randomSeed, mode));
+  frameOrigin = simulation.start.center;
+  frameVelocity = simulation.start.momentum.map(value => value / 3);
+  for (let i = 0; i < 3; i++) trails[i] = [sample(i)];
+  lastTimestamp = null;
+  lastSample = 0;
+  lastDiagnostic = 0;
+  running = true;
+  draw();
+}
+
+function resize() {
+  width = innerWidth;
+  height = innerHeight;
+  const density = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = Math.round(width*density);
+  canvas.height = Math.round(height*density);
+  context.setTransform(density, 0, 0, density, 0, 0);
+  // The barycentre stays at the centre of the page. The view never follows bodies or zooms.
+  scale = Math.min(width, height) / viewSpan;
+}
+
+function appendTrails() {
+  const timeSinceSample = simulation.t - lastSample;
+  let moved = false;
+  for (let i = 0; i < 3; i++) {
+    const point = sample(i);
+    const previous = trails[i][trails[i].length-1];
+    if (Math.hypot(point.x-previous.x, point.y-previous.y) > 0.012) moved = true;
+  }
+  if (timeSinceSample < 0.012 && !moved) return;
+  for (let i = 0; i < 3; i++) trails[i].push(sample(i));
+  lastSample = simulation.t;
+}
+
+function trailColor(bodyIndex, time) {
+  const background = darkMode ? 0 : 255;
+  const age = simulation.t-time;
+  const opacity = trailOpacity*Math.max(0, 1-age/trailDuration)**1.2;
+  const channels = rgbColors[bodyIndex].map(value => background+(value-background)*opacity);
+  return `rgb(${channels.join(',')})`;
+}
+
+function draw() {
+  context.globalAlpha = 1;
+  context.globalCompositeOperation = 'source-over';
+  context.fillStyle = darkMode ? '#000000' : '#ffffff';
+  context.fillRect(0, 0, width, height);
+  const screenX = x => width/2 + x*scale;
+  const screenY = y => height/2 - y*scale;
+  context.lineWidth = trailWidth;
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  const sections = [];
+  for (let i = 0; i < 3; i++) {
+    const history = [...trails[i], sample(i)];
+    const chunks = Math.min(128, history.length-1);
+    for (let chunk = 0; chunk < chunks; chunk++) {
+      const first = Math.floor(chunk*(history.length-1)/chunks);
+      const last = Math.floor((chunk+1)*(history.length-1)/chunks);
+      sections.push({ bodyIndex: i, history, first, last, time: history[last].t });
+    }
+  }
+  // Merge all particles' sections into one timeline. A faded section must never
+  // cover a newer track merely because its particle was drawn later.
+  sections.sort((a, b) => a.time-b.time || a.bodyIndex-b.bodyIndex);
+  for (const {bodyIndex, history, first, last} of sections) {
+    const x0 = screenX(history[first].x), y0 = screenY(history[first].y);
+    const x1 = screenX(history[last].x), y1 = screenY(history[last].y);
+    if (Math.hypot(x1-x0, y1-y0) > 1e-6) {
+      const gradient = context.createLinearGradient(x0, y0, x1, y1);
+      gradient.addColorStop(0, trailColor(bodyIndex, history[first].t));
+      gradient.addColorStop(1, trailColor(bodyIndex, history[last].t));
+      context.strokeStyle = gradient;
+    } else {
+      context.strokeStyle = trailColor(bodyIndex, history[last].t);
+    }
+    context.beginPath();
+    context.moveTo(x0, y0);
+    for (let j = first+1; j <= last; j++) context.lineTo(screenX(history[j].x), screenY(history[j].y));
+    context.stroke();
+  }
+  for (let i = 0; i < 3; i++) {
+    const point = sample(i);
+    const x = screenX(point.x), y = screenY(point.y);
+    if (x < -12 || x > width+12 || y < -12 || y > height+12) continue;
+    context.globalAlpha = 1;
+    context.fillStyle = colors[i];
+    context.beginPath();
+    context.arc(x, y, 5, 0, 2*Math.PI);
+    context.fill();
+  }
+  context.globalAlpha = 1;
+}
+
+function animate(timestamp) {
+  const elapsed = lastTimestamp === null ? 0 : Math.min((timestamp-lastTimestamp)/1000, 0.05);
+  lastTimestamp = timestamp;
+  if (running && !document.hidden) {
+    const target = simulation.t + elapsed*speed;
+    const deadline = performance.now()+frameBudgetMs;
+    try {
+      while (simulation.t < target-1e-12 && performance.now() < deadline) {
+        simulation.step(target-simulation.t);
+        appendTrails();
+        if (simulation.t-lastDiagnostic >= 0.1) {
+          lastDiagnostic = simulation.t;
+          if (simulation.diagnostics().energyError > energyErrorLimit) {
+            running = false;
+            console.warn('Simulation stopped: relative energy error exceeded 0.01%. Refresh for a new seed.');
+            break;
+          }
+        }
+      }
+      for (const history of trails) {
+        let remove = 0;
+        while (remove < history.length-1 && (
+          history[remove].t < simulation.t-trailDuration || history.length-remove > maxTrailSamples
+        )) remove++;
+        if (remove) history.splice(0, remove);
+      }
+    } catch (error) {
+      running = false;
+      console.warn(error.message);
+    }
+  }
+  draw();
+  requestAnimationFrame(animate);
+}
+
+addEventListener('resize', resize);
+addEventListener('keydown', event => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === '8') {
+    event.preventDefault();
+    if (!event.repeat) resetSimulation('figure-eight');
+    return;
+  }
+  if (event.key.toLowerCase() === 'd') {
+    event.preventDefault();
+    if (event.repeat) return;
+    darkMode = !darkMode;
+    document.documentElement.dataset.theme = darkMode ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]').setAttribute('content', darkMode ? '#000000' : '#ffffff');
+    try {
+      localStorage.setItem('three-body-theme', darkMode ? 'dark' : 'light');
+    } catch {}
+    return;
+  }
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  event.preventDefault();
+  speed = Math.min(16, Math.max(1/16, speed * (event.key === 'ArrowRight' ? Math.SQRT2 : 1/Math.SQRT2)));
+});
+document.addEventListener('visibilitychange', () => { lastTimestamp = null; });
+resize();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
