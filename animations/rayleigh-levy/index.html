@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="A minimal Rayleigh–Lévy flight with a red current point, fading gray trails, adjustable speed, and dark mode.">
+    <title>Rayleigh-Levy flights</title>
+    <style>
+      html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #fff; }
+      html { color-scheme: light; }
+      html[data-theme="dark"], html[data-theme="dark"] body { background: #000; color-scheme: dark; }
+      canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+    </style>
+    <script src="flight.js" defer></script>
+    <script src="simulation.js" defer></script>
+  </head>
+  <body>
+    <canvas role="img" aria-keyshortcuts="ArrowLeft ArrowRight d" aria-label="A Rayleigh–Lévy flight. The current point is red and earlier points contrast with the background. Thin gray lines connect recent positions and fade over 1.3 seconds. The default speed is 23 jumps per second. Left arrow slows the jumps; right arrow speeds them up. D toggles dark mode without restarting the flight. Long jumps wrap around the edges of the screen.">
+      A two-dimensional Rayleigh–Lévy flight with periodic boundaries.
+    </canvas>
+  </body>
+</html>
