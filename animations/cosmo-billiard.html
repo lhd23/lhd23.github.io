@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>BKL billiard</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#fff}
+canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="billiard" role="img" aria-label="An animated BKL cosmological billiard in the Poincaré disk, with a black moving point, fading gray trail, and gray reflection tessellation"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // Vacuum Bianchi IX, in the asymptotic big-billiard approximation.
+  // The three curvature walls are beta^i = 0.
+  // Playback uses hyperbolic arc length, an angular billiard clock.
+  const canvas = document.getElementById('billiard');
+  const ctx = canvas.getContext('2d', {alpha:false});
+  const backdrop = document.createElement('canvas');
+  const bg = backdrop.getContext('2d', {alpha:false});
+  const TAU = Math.PI * 2;
+  const defaultSpeed = 2.16;
+  const speedStep = 1.25;
+  let speed = defaultSpeed;
+  const trailLength = 1.2;
+  let width = 0, height = 0, dpr = 1, radius = 1;
+  let distance = 2.8, lastTime = null, resized = true;
+  const project = q => {
+    const x = Math.sqrt(3) / 2 * (q[1] - q[0]);
+    const y = q[2] - .5 * (q[0] + q[1]);
+    const d = 1 + Math.sqrt(3*(q[0]*q[1]+q[1]*q[2]+q[2]*q[0]));
+    return [-y/d, -x/d];
+  };
+  const vertices = [project([1,0,0]), project([0,1,0]), project([0,0,1])];
+
+  function geodesic(a,b) {
+    const det = a[0]*b[1] - a[1]*b[0];
+    if (Math.abs(det) < 1e-10) return null;
+    const da = (1+a[0]*a[0]+a[1]*a[1])/2;
+    const db = (1+b[0]*b[0]+b[1]*b[1])/2;
+    const x = (da*b[1]-db*a[1])/det;
+    const y = (a[0]*db-b[0]*da)/det;
+    const r = Math.hypot(a[0]-x,a[1]-y);
+    if (!Number.isFinite(r) || r > 1e7) return null;
+    const start = Math.atan2(a[1]-y,a[0]-x);
+    let angle = Math.atan2(b[1]-y,b[0]-x)-start;
+    angle = ((angle+Math.PI)%TAU+TAU)%TAU-Math.PI;
+    return {x,y,r,start,angle};
+  }
+  function edge(context,a,b,move=true) {
+    if (move) context.moveTo(a[0],a[1]);
+    const g = geodesic(a,b);
+    if (g) context.arc(g.x,g.y,g.r,g.start,g.start+g.angle,g.angle<0);
+    else context.lineTo(b[0],b[1]);
+  }
+  function mirror(point,a,b,boundary=false) {
+    const g = geodesic(a,b);
+    let p;
+    if (g) {
+      const dx=point[0]-g.x,dy=point[1]-g.y;
+      const factor=g.r*g.r/(dx*dx+dy*dy);
+      p=[g.x+factor*dx,g.y+factor*dy];
+    } else {
+      const theta=Math.atan2(b[1]-a[1],b[0]-a[0]);
+      const c=Math.cos(2*theta),s=Math.sin(2*theta);
+      p=[c*point[0]+s*point[1],s*point[0]-c*point[1]];
+    }
+    if (boundary) {const r=Math.hypot(...p);p=p.map(v=>v/r);}
+    return p;
+  }
+  function key(p) {return Math.atan2(p[1],p[0]).toFixed(8);}
+  function makeTessellation(diskRadius) {
+    const mids=vertices.map((_,i)=>{
+      const q=[.5,.5,.5];q[i]=0;return project(q);
+    });
+    const queue=[{v:vertices,c:[0,0],m:mids,depth:0}];
+    const seen=new Set(),edges=new Map(),symmetry=[];
+    for (let cursor=0;cursor<queue.length&&cursor<2500;cursor++) {
+      const tri=queue[cursor],id=tri.v.map(key).sort().join('|');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const size=Math.max(...tri.v.map((a,i)=>Math.hypot(a[0]-tri.v[(i+1)%3][0],a[1]-tri.v[(i+1)%3][1])));
+      if (size<.016) continue;
+      // Omit compressed cells whose strokes would blend into gray patches.
+      const inset=Math.min(...tri.m.map(mid=>Math.hypot(mid[0]-tri.c[0],mid[1]-tri.c[1])));
+      if (inset*diskRadius<4.5) continue;
+      for (let i=0;i<3;i++) {
+        const a=tri.v[(i+1)%3],b=tri.v[(i+2)%3];
+        const id=[key(a),key(b)].sort().join('|');
+        edges.set(id,[a,b]);
+        symmetry.push([tri.c,tri.v[i]],[tri.c,tri.m[i]]);
+        if (tri.depth<8) {
+          const v=tri.v.map((p,j)=>j===i?mirror(p,a,b,true):p.slice());
+          queue.push({v,c:mirror(tri.c,a,b),m:tri.m.map(p=>mirror(p,a,b)),depth:tri.depth+1});
+        }
+      }
+    }
+    return {edges:[...edges.values()],symmetry};
+  }
+  function ratio() {
+    let seed=0x1b2e5fa7,tail='';
+    for (let i=0;i<174;i++) {seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;tail+=String((seed>>>0)%10);}
+    return [3617000n*10n**174n+BigInt(tail),10n**180n];
+  }
+  function* kasnerEras() {
+    // Retain the original orbit's continued-fraction prefix. Extending
+    // it indefinitely avoids evolving a rounded rational into a Taub state.
+    let [numerator,denominator]=ratio();
+    const digits=[];
+    while (denominator>0n) {
+      digits.push(Number(numerator/denominator));
+      [numerator,denominator]=[denominator,numerator%denominator];
+    }
+    let seed=0x798ac568;
+    const lookahead=40;
+    while (true) {
+      while (digits.length<=lookahead) {
+        seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+        const sample=((seed>>>0)+.5)/2**32;
+        // Use the Gauss digit law with a cap on extremely long cusp visits.
+        digits.push(Math.min(512,Math.floor(1/Math.expm1(Math.LN2*sample))));
+      }
+      const epochs=digits.shift();
+      let fraction=0;
+      for (let i=lookahead-1;i>=0;i--) fraction=1/(digits[i]+fraction);
+      yield {epochs,fraction};
+    }
+  }
+  function* orbitSegments() {
+    const eras=kasnerEras();
+    let {epochs,fraction}=eras.next().value;
+    let q=[.26,.31,.43],order=[0,1,2];
+    let total=0;
+    while (true) {
+      const u=epochs+fraction;
+      const v=1/u,norm=1+v+v*v,p=[0,0,0];
+      p[order[0]]=-v/norm;p[order[1]]=(v+v*v)/norm;p[order[2]]=(1+v)/norm;
+      const wall=order[0],incoming=-p[wall];
+      const decay=incoming/(q[wall]+incoming),step=q[wall]/(q[wall]+incoming);
+      const end=q.map((x,i)=>x*decay+p[i]*step);
+      end[wall]=0;
+      const sum=end.reduce((a,b)=>a+b,0);
+      for (let i=0;i<3;i++) end[i]/=sum;
+      const a=project(q),b=project(end);
+      // Send a to the origin with a disk automorphism. Its geodesic to b
+      // then becomes a diameter, on which arc length is 2 atanh |w|.
+      const dx=b[0]-a[0],dy=b[1]-a[1];
+      const re=1-a[0]*b[0]-a[1]*b[1],im=a[1]*b[0]-a[0]*b[1],den=re*re+im*im;
+      const wx=(dx*re+dy*im)/den,wy=(dy*re-dx*im)/den;
+      const modulus=Math.hypot(wx,wy),length=2*Math.atanh(Math.min(1-1e-14,modulus));
+      const next=total+length;
+      yield {a,b,start:total,end:next,length,dir:[wx/modulus,wy/modulus]};
+      total=next;q=end;
+      const [i,j,k]=order;
+      if (epochs>1) {
+        epochs--;order=[j,i,k];
+      } else {
+        ({epochs,fraction}=eras.next().value);
+        order=[j,k,i];
+      }
+    }
+  }
+  const trajectory=orbitSegments();
+  const recentSegments=[];
+  function pointOn(segment,s) {
+    if (s<=0) return segment.a.slice();
+    if (s>=segment.length) return segment.b.slice();
+    const f=Math.tanh(s/2),wx=f*segment.dir[0],wy=f*segment.dir[1];
+    const ax=segment.a[0],ay=segment.a[1];
+    const re=1+ax*wx+ay*wy,im=ax*wy-ay*wx,den=re*re+im*im;
+    return [((ax+wx)*re+(ay+wy)*im)/den,((ay+wy)*re-(ax+wx)*im)/den];
+  }
+  function fit() {
+    width=window.innerWidth;height=window.innerHeight;dpr=Math.min(window.devicePixelRatio||1,2);
+    radius=Math.min(width,height)*.458;
+    canvas.width=backdrop.width=Math.round(width*dpr);
+    canvas.height=backdrop.height=Math.round(height*dpr);
+    const tessellation=makeTessellation(radius);
+    bg.setTransform(dpr,0,0,dpr,0,0);bg.fillStyle='#fff';bg.fillRect(0,0,width,height);
+    bg.translate(width/2,height/2);bg.scale(radius,-radius);
+    bg.save();
+    bg.beginPath();bg.arc(0,0,1,0,TAU);bg.clip();
+    bg.lineCap='round';bg.lineJoin='round';
+    for (const [paths, color, lineWidth] of [
+      [tessellation.edges,'#c4c4c4',.8],
+      [tessellation.symmetry,'#dedede',.7]
+    ]) {
+      bg.strokeStyle=color;
+      bg.lineWidth=lineWidth/radius;
+      bg.beginPath();
+      for (const [a,b] of paths) edge(bg,a,b);
+      bg.stroke();
+    }
+    bg.restore();
+    bg.strokeStyle='#000';bg.lineWidth=1.9/radius;
+    bg.beginPath();bg.arc(0,0,1,0,TAU);bg.stroke();
+    bg.beginPath();
+    for (let i=0;i<3;i++) edge(bg,vertices[i],vertices[(i+1)%3]);
+    bg.stroke();
+    resized=false;
+  }
+  function draw() {
+    if (resized) fit();
+    while (!recentSegments.length || recentSegments.at(-1).end<=distance) {
+      recentSegments.push(trajectory.next().value);
+    }
+    while (recentSegments[0].end<=distance-trailLength) recentSegments.shift();
+    ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(backdrop,0,0);
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.translate(width/2,height/2);ctx.scale(radius,-radius);
+    ctx.save();ctx.beginPath();ctx.arc(0,0,.99999,0,TAU);ctx.clip();
+    ctx.lineCap='butt';ctx.lineJoin='round';ctx.lineWidth=2.0/radius;
+    const from=Math.max(0,distance-trailLength);
+    for (const part of recentSegments) {
+      if (part.end<from) continue;
+      if (part.start>=distance) break;
+      const start=Math.max(from,part.start),end=Math.min(distance,part.end);
+      if (end<=start) continue;
+      const a=pointOn(part,start-part.start),b=pointOn(part,end-part.start);
+      const gradient=ctx.createLinearGradient(a[0],a[1],b[0],b[1]);
+      for (let i=0;i<=16;i++) {
+        const fraction=i/16,s=start+(end-start)*fraction;
+        const opacity=.83*Math.pow(Math.max(0,1-(distance-s)/trailLength),1.4);
+        gradient.addColorStop(fraction,'rgba(104,104,104,'+opacity.toFixed(4)+')');
+      }
+      ctx.strokeStyle=gradient;
+      ctx.beginPath();edge(ctx,a,b);ctx.stroke();
+    }
+    const active=recentSegments.at(-1);
+    const current=pointOn(active,distance-active.start);
+    ctx.fillStyle='#000';ctx.beginPath();ctx.arc(...current,5.6925/radius,0,TAU);ctx.fill();
+    ctx.restore();ctx.globalAlpha=1;
+  }
+  function frame(now) {
+    if (lastTime===null) lastTime=now;
+    const dt=Math.min(.06,(now-lastTime)/1000);lastTime=now;
+    if (!document.hidden) distance+=dt*speed;
+    draw();requestAnimationFrame(frame);
+  }
+  window.addEventListener('resize',()=>{resized=true;});
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const nextSpeed = event.key === 'ArrowLeft' ? speed/speedStep : speed*speedStep;
+    speed = Math.max(defaultSpeed/8, Math.min(defaultSpeed*8, nextSpeed));
+  });
+  document.addEventListener('visibilitychange',()=>{lastTime=null;});
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
