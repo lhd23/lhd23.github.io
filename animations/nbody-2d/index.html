@@ -44,7 +44,7 @@
   </style>
 </head>
 <body>
-  <canvas id="universe" tabindex="0" aria-label="Cosmic web formation. Click or press Space to pause. R restarts. N generates a new universe." aria-describedby="instructions"></canvas>
+  <canvas id="universe" tabindex="0" aria-label="Cosmic web formation. Press Space to pause or resume. R restarts. N generates a new universe." aria-describedby="instructions"></canvas>
   <p id="instructions" class="sr-only">A two-dimensional cold dark matter simulation from scale factor 0.02 to 1. Space pauses or resumes. R restarts the same realization. N draws new Gaussian initial conditions. Left and right arrows scrub. A timeline appears when the pointer moves.</p>
   <div class="timeline"><input id="time" type="range" min="0" max="1" step="0.0001" value="0" aria-label="Simulation time" aria-valuetext="Scale factor 0.020"></div>
   <p id="error" hidden></p>
@@ -644,8 +644,6 @@ if (typeof self.postMessage === "function") {
   catch (exception) { report(exception.message); return; }
   addEventListener("resize", resize);
   addEventListener("pointermove", wake, { passive: true });
-  canvas.addEventListener("click", () => { playing = !playing; needsDraw = true; wake(); });
-  canvas.addEventListener("dblclick", () => { seek(0); playing = !reducedMotion; });
   timeline.addEventListener("input", () => { playing = false; seek(Number(timeline.value)); wake(); });
   addEventListener("keydown", event => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
