@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>Tidal disruption · Extended satellite</title>
+<style>
+html { --sky: #ffffff; --stars: #000000; color-scheme: light; }
+html.dark { --sky: #000000; --stars: rgba(255, 255, 255, 0.76); color-scheme: dark; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: var(--sky); }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas role="img" aria-label="One extended satellite sheds stars into leading and trailing tidal tails as it passes through a galactic halo. Click or tap to restart with the cloud centered there. Drag horizontally or vertically to rotate through 360 degrees. Left and right arrows slow down and speed up playback. Space pauses or resumes. D toggles dark mode."></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.querySelector('canvas');
+  const ctx = canvas.getContext('2d', {alpha: false, colorSpace: 'srgb'});
+  const [seed] = crypto.getRandomValues(new Uint32Array(1));
+  let state = seed;
+  function random() {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let bits = Math.imul(state ^ state >>> 15, state | 1);
+    bits ^= bits + Math.imul(bits ^ bits >>> 7, bits | 61);
+    return ((bits ^ bits >>> 14) >>> 0) / 4294967296;
+  }
+  const count = 1280;
+  const position = new Float64Array(3 * count);
+  const previous = new Float64Array(position.length);
+  const velocity = new Float64Array(position.length);
+  const acceleration = new Float64Array(position.length);
+  const projected = new Float32Array(2 * count);
+
+  // kpc, Gyr, and billions of solar masses.
+  const G = 4498.5;
+  const satelliteMass = 0.028;
+  const particleGM = G * satelliteMass / count;
+  // Mildly oblate logarithmic halo; asymptotic circular speed in kpc/Gyr.
+  const haloSpeed = 205;
+  const coreRadius = 2;
+  const flattening = 0.93;
+  const invQ2 = 1 / (flattening * flattening);
+  const softeningSquared = 0.065 ** 2;
+  const dt = 0.0015;
+
+  function direction() {
+    const z = 2 * random() - 1;
+    const angle = 2 * Math.PI * random();
+    const radial = Math.sqrt(1 - z*z);
+    return [radial * Math.cos(angle), radial * Math.sin(angle), z];
+  }
+
+  const defaultLaunchRadius = 35;
+
+  function centerAtPointer(event) {
+    const rect = canvas.getBoundingClientRect();
+    const u = (event.clientX - rect.left - width / 2) / scale;
+    const v = (event.clientY - rect.top - height / 2) / scale;
+    // Choose the near side of the usual launch sphere; outside its silhouette
+    // the point closest to the host lies in the plane of the screen.
+    const depth = Math.sqrt(Math.max(0, defaultLaunchRadius ** 2 - u*u - v*v));
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const horizontal = -cp*v + sp*depth;
+    return [cy*u + sy*horizontal, -sy*u + cy*horizontal, sp*v + cp*depth];
+  }
+
+  function launchSatellite(target) {
+    const scaleRadius = 1.90;
+    const speedFractionOfCircular = 0.42;
+    const angle = 2 * Math.PI * random();
+    const inclination = (18 + 12 * random()) * Math.PI / 180;
+    // Sample an isotropic Plummer sphere, truncated at six scale radii.
+    const meanPosition = [0, 0, 0], meanVelocity = [0, 0, 0];
+    for (let i = 0; i < position.length; i += 3) {
+      let radius;
+      do {
+        radius = scaleRadius / Math.sqrt(random() ** (-2/3) - 1);
+      } while (radius > 6 * scaleRadius);
+
+      let speedFraction;
+      do {
+        speedFraction = random();
+      } while (0.093 * random() > speedFraction**2 * (1 - speedFraction**2)**3.5);
+      const escapeSpeed = Math.sqrt(2 * G * satelliteMass / Math.hypot(radius, scaleRadius));
+      const radial = direction(), motion = direction();
+      for (let axis = 0; axis < 3; axis++) {
+        position[i + axis] = radius * radial[axis];
+        velocity[i + axis] = speedFraction * escapeSpeed * motion[axis];
+        meanPosition[axis] += position[i + axis] / count;
+        meanVelocity[axis] += velocity[i + axis] / count;
+      }
+    }
+
+    // Launch at apocenter, preserving the internal phase-space distribution.
+    const center = target ?? [defaultLaunchRadius*Math.cos(angle), defaultLaunchRadius*Math.sin(angle), 0];
+    const [x, y, z] = center;
+    const apocenter = Math.hypot(x, y, z);
+    const azimuth = Math.hypot(x, y) > 1e-9 ? Math.atan2(y, x) : angle;
+    const circularSpeed = haloSpeed * apocenter / Math.hypot(apocenter, coreRadius);
+    const orbitalSpeed = speedFractionOfCircular * circularSpeed;
+    const c = Math.cos(azimuth), s = Math.sin(azimuth);
+    const inPlaneSpeed = orbitalSpeed * Math.cos(inclination);
+    const meridionalSpeed = orbitalSpeed * Math.sin(inclination);
+    const bulkVelocity = [
+      -inPlaneSpeed*s - meridionalSpeed*c*z/apocenter,
+       inPlaneSpeed*c - meridionalSpeed*s*z/apocenter,
+       meridionalSpeed*Math.hypot(x, y)/apocenter
+    ];
+    for (let i = 0; i < position.length; i += 3) {
+      for (let axis = 0; axis < 3; axis++) {
+        position[i + axis] += center[axis] - meanPosition[axis];
+        velocity[i + axis] += bulkVelocity[axis] - meanVelocity[axis];
+      }
+    }
+  }
+
+  function resetSimulation(target) {
+    launchSatellite(target);
+    previous.set(position);
+    fraction = 0;
+    remainder = 0;
+    lastTime = null;
+    paused = false;
+    computeForces();
+  }
+
+  function computeForces() {
+    for (let i = 0; i < position.length; i += 3) {
+      const x = position[i], y = position[i + 1], z = position[i + 2];
+      const ellipsoidalR2 = coreRadius*coreRadius + x*x + y*y + z*z*invQ2;
+      const factor = -haloSpeed*haloSpeed / ellipsoidalR2;
+      acceleration[i] = factor * x;
+      acceleration[i + 1] = factor * y;
+      acceleration[i + 2] = factor * z * invQ2;
+    }
+    for (let i = 0; i < position.length; i += 3) {
+      const x = position[i], y = position[i + 1], z = position[i + 2];
+      let ax = 0, ay = 0, az = 0;
+      for (let j = i + 3; j < position.length; j += 3) {
+        const dx = position[j] - x;
+        const dy = position[j + 1] - y;
+        const dz = position[j + 2] - z;
+        const r2 = dx*dx + dy*dy + dz*dz + softeningSquared;
+        const factor = particleGM / (r2 * Math.sqrt(r2));
+        const fx = dx * factor, fy = dy * factor, fz = dz * factor;
+        ax += fx; ay += fy; az += fz;
+        acceleration[j] -= fx;
+        acceleration[j + 1] -= fy;
+        acceleration[j + 2] -= fz;
+      }
+      acceleration[i] += ax;
+      acceleration[i + 1] += ay;
+      acceleration[i + 2] += az;
+    }
+  }
+
+  function advance() {
+    previous.set(position);
+    for (let i = 0; i < position.length; i++) {
+      velocity[i] += 0.5 * dt * acceleration[i];
+      position[i] += dt * velocity[i];
+    }
+    computeForces();
+    for (let i = 0; i < position.length; i++) {
+      velocity[i] += 0.5 * dt * acceleration[i];
+    }
+  }
+
+  let width, height, scale, dotRadius;
+  let yaw = 1.29, pitch = 0.42;
+  let fraction = 0;
+
+  const root = document.documentElement;
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  let skyColor, starColor;
+  function readPalette() {
+    const style = getComputedStyle(root);
+    skyColor = style.getPropertyValue('--sky').trim();
+    starColor = style.getPropertyValue('--stars').trim();
+    themeMeta.content = skyColor;
+  }
+  readPalette();
+
+  // Draw a soft visual cue for the shape of the halo's equipotentials.
+  function drawHalo(x, y, cosPitch, sinPitch) {
+    const radius = 10 * coreRadius * scale;
+    const apparentAxisRatio = Math.hypot(cosPitch, flattening * sinPitch);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1, apparentAxisRatio);
+    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+    // Fade neutral white into the night sky.
+    glow.addColorStop(0, 'rgba(255, 255, 255, 0.24)');
+    glow.addColorStop(0.05, 'rgba(255, 255, 255, 0.15)');
+    glow.addColorStop(0.16, 'rgba(255, 255, 255, 0.08)');
+    glow.addColorStop(0.38, 'rgba(255, 255, 255, 0.04)');
+    glow.addColorStop(0.68, 'rgba(255, 255, 255, 0.012)');
+    glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(-radius, -radius, 2 * radius, 2 * radius);
+    ctx.restore();
+  }
+
+  function draw() {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    for (let i = 0; i < count; i++) {
+      const k = 3*i;
+      const x = previous[k] + fraction*(position[k]-previous[k]);
+      const y = previous[k+1] + fraction*(position[k+1]-previous[k+1]);
+      const z = previous[k+2] + fraction*(position[k+2]-previous[k+2]);
+      const u = cy*x - sy*y;
+      const v = -cp*(sy*x + cy*y) + sp*z;
+      projected[2*i] = u;
+      projected[2*i+1] = v;
+    }
+    // Fix the galactic center on screen so successive orbital turns are visible.
+    const originX = width / 2, originY = height / 2;
+    ctx.fillStyle = skyColor;
+    ctx.fillRect(0, 0, width, height);
+    const dark = root.classList.contains('dark');
+    if (dark) drawHalo(originX, originY, cp, sp);
+    ctx.fillStyle = starColor;
+    ctx.beginPath();
+    for (let i = 0; i < projected.length; i += 2) {
+      const x = originX + scale*projected[i], y = originY + scale*projected[i+1];
+      ctx.moveTo(x + dotRadius, y);
+      ctx.arc(x, y, dotRadius, 0, 2*Math.PI);
+    }
+    ctx.fill();
+
+    // The center marker follows the monochrome palette.
+    ctx.fillStyle = dark ? '#ffffff' : '#000000';
+    ctx.beginPath();
+    ctx.arc(originX, originY, Math.max(3, dotRadius*3.2), 0, 2*Math.PI);
+    ctx.fill();
+  }
+
+  function resize() {
+    width = canvas.clientWidth;
+    height = canvas.clientHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = Math.max(1, Math.round(width*dpr));
+    canvas.height = Math.max(1, Math.round(height*dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    scale = Math.min(width / 87, height / 87);
+    dotRadius = Math.min(1.45, Math.max(.77, Math.sqrt(scale) * .44));
+    draw();
+  }
+
+  let drag = null;
+  canvas.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    canvas.setPointerCapture(event.pointerId);
+    drag = {id: event.pointerId, x: event.clientX, y: event.clientY, moved: false};
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+    drag.moved = true;
+    yaw += (event.clientX - drag.x) * .006;
+    pitch += (event.clientY - drag.y) * .006;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    draw();
+  });
+  canvas.addEventListener('pointerup', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const clicked = !drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5;
+    drag = null;
+    if (clicked) {
+      resetSimulation(centerAtPointer(event));
+      draw();
+    }
+  });
+  canvas.addEventListener('pointercancel', () => { drag = null; });
+  canvas.addEventListener('lostpointercapture', () => { drag = null; });
+
+  let playbackRate = 1;
+  let paused = false, lastTime = null, remainder = 0;
+  window.addEventListener('keydown', event => {
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      const multiplier = event.key === 'ArrowLeft' ? 0.5 : 2;
+      playbackRate = Math.max(0.25, Math.min(4, playbackRate * multiplier));
+      return;
+    }
+    if (event.key.toLowerCase() === 'd') {
+      root.classList.toggle('dark');
+      readPalette();
+      draw();
+      return;
+    }
+    if (event.code !== 'Space') return;
+    event.preventDefault();
+    paused = !paused;
+    lastTime = null;
+  });
+  document.addEventListener('visibilitychange', () => { lastTime = null; });
+
+  function animate(now) {
+    if (!paused && !document.hidden) {
+      if (lastTime !== null) {
+        remainder += Math.min(now - lastTime, 32) * .000065 * playbackRate;
+      }
+      // Cap catch-up work on slow devices so rotation stays responsive.
+      remainder = Math.min(remainder, 4 * dt * Math.max(1, playbackRate));
+      const frameStart = performance.now();
+      while (remainder >= dt) {
+        advance();
+        remainder -= dt;
+        if (performance.now() - frameStart >= 12) {
+          remainder %= dt;
+          break;
+        }
+      }
+      fraction = remainder / dt;
+      draw();
+    }
+    lastTime = now;
+    requestAnimationFrame(animate);
+  }
+
+  resetSimulation();
+  new ResizeObserver(resize).observe(canvas);
+  resize();
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
