@@ -29,7 +29,7 @@ canvas{display:block;width:100%;height:100%}
   let speed = defaultSpeed;
   const trailLength = 1.2;
   let width = 0, height = 0, dpr = 1, radius = 1;
-  let distance = 2.8, lastTime = null, resized = true;
+  let distance = 0, lastTime = null, resized = true;
   const project = q => {
     const x = Math.sqrt(3) / 2 * (q[1] - q[0]);
     const y = q[2] - .5 * (q[0] + q[1]);
@@ -102,27 +102,14 @@ canvas{display:block;width:100%;height:100%}
     }
     return {edges:[...edges.values()],symmetry};
   }
-  function ratio() {
-    let seed=0x1b2e5fa7,tail='';
-    for (let i=0;i<174;i++) {seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;tail+=String((seed>>>0)%10);}
-    return [3617000n*10n**174n+BigInt(tail),10n**180n];
-  }
   function* kasnerEras() {
-    // Retain the original orbit's continued-fraction prefix. Extending
-    // it indefinitely avoids evolving a rounded rational into a Taub state.
-    let [numerator,denominator]=ratio();
     const digits=[];
-    while (denominator>0n) {
-      digits.push(Number(numerator/denominator));
-      [numerator,denominator]=[denominator,numerator%denominator];
-    }
-    let seed=0x798ac568;
     const lookahead=40;
     while (true) {
       while (digits.length<=lookahead) {
-        seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
-        const sample=((seed>>>0)+.5)/2**32;
-        // Use the Gauss digit law with a cap on extremely long cusp visits.
+        const sample=1-Math.random();
+        // Extend the continued fraction using the Gauss digit law.
+        // Cap the digit to limit extremely long cusp visits.
         digits.push(Math.min(512,Math.floor(1/Math.expm1(Math.LN2*sample))));
       }
       const epochs=digits.shift();
@@ -134,7 +121,13 @@ canvas{display:block;width:100%;height:100%}
   function* orbitSegments() {
     const eras=kasnerEras();
     let {epochs,fraction}=eras.next().value;
-    let q=[.26,.31,.43],order=[0,1,2];
+    // Positive normalized logarithmic scale factors place the dot inside the triangle.
+    const weights=Array.from({length:3},()=>.2+Math.random());
+    const weightSum=weights.reduce((sum,weight)=>sum+weight,0);
+    let q=weights.map(weight=>weight/weightSum);
+    const firstAxis=Math.floor(3*Math.random());
+    const secondAxis=(firstAxis+1+Math.floor(2*Math.random()))%3;
+    let order=[firstAxis,secondAxis,3-firstAxis-secondAxis];
     let total=0;
     while (true) {
       const u=epochs+fraction;
