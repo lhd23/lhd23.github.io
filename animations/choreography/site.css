@@ -1,0 +1,52 @@
+  :root {
+    color-scheme: light;
+    --paper: #fff;
+    --ink: #212121;
+    --heading-ink: #000;
+    --selection-border: var(--ink);
+    --muted: #5d5d5d;
+    --line: #d6d6d6;
+    --orbit: #585858;
+    --accent: #333;
+    --active: #eee;
+    --sans: Helvetica, Arial, sans-serif;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --paper: #212121;
+    --ink: #f0f0f0;
+    --heading-ink: var(--ink);
+    --selection-border: #fff;
+    --muted: #b8b8b8;
+    --line: #444;
+    --orbit: #aaa;
+    --accent: #e5e5e5;
+    --active: #303030;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-width: 260px;
+    background: var(--paper);
+    color: var(--ink);
+    font: 12pt/1.55 var(--sans);
+  }
+  main {
+    width: min(100% - 48px, 880px);
+    margin: 0 auto;
+    padding: clamp(25px, 5vh, 56px) 0 26px;
+  }
+  .heading {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px 16px;
+    margin-bottom: 15px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 16pt;
+    font-weight: 400;
+    line-height: 1.2;
+  }
+  a { color: var(--accent); text-underline-offset: .22em; }

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>References · Celestial choreography</title>
+<script src="./theme.js"></script>
+<link rel="stylesheet" href="./site.css">
+<style>
+  body { font-size: 11pt; }
+  h1 { font-size: 15pt; }
+  .reference-group { margin-top: 24px; }
+  h2, h3 { margin: 0; font-size: inherit; }
+  h3 { font-weight: normal; }
+  .reference-group > ul { margin: 6px 0 0; padding: 0; list-style: none; }
+  .reference-group > ul > li {
+    display: grid;
+    grid-template-columns: minmax(10rem, 1fr) minmax(0, 1.65fr);
+    gap: 4px 16px;
+    border-top: 1px solid var(--line);
+    padding: 8px 0;
+  }
+  .reference-group p { margin: 0; }
+  .citation-links { margin: 0; padding-inline-start: 1.25em; list-style: disc; }
+  .count { font-weight: 400; }
+  @media (max-width: 570px) {
+    main { width: calc(100% - 28px); padding-top: 24px; }
+    .reference-group > ul > li { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>References</h1>
+  <div id="references"></div>
+  <noscript>Enable JavaScript to view the choreography references.</noscript>
+</main>
+<script type="module" src="./references.mjs"></script>
+</body>
+</html>
