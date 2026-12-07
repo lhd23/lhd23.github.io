@@ -1,6 +1,7 @@
 import {catalogue, orbitGroups} from './catalogue.mjs';
 import {buildOrbit, createSimulation} from './physics.mjs';
 import {TailHistory, strokeFadingTail} from './tails.mjs';
+import {orbitIdForSlug, selectionFromUrl} from './routes.mjs';
 
 const tau = 2 * Math.PI;
 // Resolve depth fading down to individual 8-bit colour levels.
@@ -137,6 +138,7 @@ function selectOrbit(id) {
   }
   const palette = winterPalette(count);
   active = {...cachedOrbit(id, count), id, polygon: isPolygon, seconds: definition.seconds ?? 18, viewScale: definition.viewScale ?? 1, palette};
+  document.title = `${definition.label} · Celestial choreography`;
   orbitList.querySelector('[aria-current]')?.removeAttribute('aria-current');
   orbitList.querySelector(`[data-orbit="${id}"]`).setAttribute('aria-current', 'true');
   positions = new Float64Array(active.count * 3);
@@ -651,7 +653,10 @@ window.addEventListener('keydown', (event) => {
 
 setTheme(themeRoot.dataset.theme === 'dark');
 populateOrbitList();
-selectOrbit('daisy-nine');
+const initialSelection = selectionFromUrl(window.location.href);
+countInput.value = initialSelection.count;
+selectOrbit(orbitIdForSlug($('app').dataset.orbit) ?? initialSelection.id);
+orbitList.querySelector('[aria-current]').scrollIntoView({block: 'nearest'});
 new ResizeObserver(resize).observe(canvas);
 resize();
 setPlaying(playing);
