@@ -108,7 +108,7 @@ select[hidden]{display:none}
 #use{top:76%;height:40px;color:white;background:var(--panel);border-left:3px solid var(--accent)}
 #use:empty{display:none}
 #cross{top:50%;width:5px;height:5px;border-radius:50%;background:white;box-shadow:0 0 3px black;pointer-events:none}
-.photo header,.photo footer,.photo #hud,.photo #pins,.photo pre{display:none}
+.photo header,.photo footer,.photo #hud,.photo #pins{display:none}
 .photo #restore{display:flex;position:absolute;top:12px;right:12px;width:42px;height:42px;opacity:0;color:white;background:var(--panel)}
 .photo #restore:hover,.photo #restore:focus-visible{opacity:1}
 #wait{position:absolute;inset:0;display:grid;place-items:center;background:white;color:var(--ink);padding:10vw;text-align:center;font-size:20px}
