@@ -4579,6 +4579,12 @@ varying vec2 bankDepth;
      vec2 edge=smoothstep(.35,.5,abs(r)/span);
      fade=(1.-max(edge.x,edge.y))*smoothstep(1.,5.,d);
      fade*=1.-smoothstep(.72,.98,abs(cameraPosition.y-iceLevel)/max(.1,d));
+     // Fade depends only on the instance. Cull the whole transparent
+     // card before rasterisation only when every corner has zero alpha.
+     if(fade==0.){
+      gl_Position=vec4(2.,2.,2.,1.);
+      return;
+     }
      vec2 across=vec2(-view.y,view.x)/max(.01,d);
      vec2 xz=centre+position.x*(4.2+seed*6.)*across;
      float y=iceLevel-.19+position.y*(1.+seed*1.62)*(.76+.45*gust);
@@ -4648,6 +4654,13 @@ varying vec2 bankDepth;
   float sheltered=hull*inMask*(1.-smoothstep(4.35,4.65,world.y));
   float limit=world.x> -2.8 && world.x<40. && abs(world.z)<3.9 ? 2.35 : (low?iceLevel-.2:-1.05);
   float f=transmission*(1.-sheltered)*clamp((-v.z-.4)/1.12,0.,1.)*smoothstep(limit,limit+.27,world.y);
+  // Masked flakes have exactly zero opacity and never write depth.
+  float fade=1.-smoothstep(gale?.29:.27,.50,length(p/box));
+  if(f==0.||fade==0.){
+   gl_Position=vec4(2.,2.,2.,1.);
+   gl_PointSize=1.;
+   return;
+  }
   float px=screenHeight*projectionMatrix[1].y*(.006+.018*position.z)/max(1.,-v.z);
   // Project a short exposure of each flake along its actual trajectory.
   vec2 flow=velocity*(.88+.22*seed)+vec2(.2755*cos(t*1.45+seed*120.),-.22*sin(t*2.+seed*328.));
@@ -4661,14 +4674,13 @@ varying vec2 bankDepth;
    float width=1.36+min(3.25,(.0024+.0072*position.z)*screenHeight/max(.8,-v.z));
    gl_PointSize=min(48.,width+blur*(low?2.3:1.38));
    aspect=gl_PointSize/width;
-   float fade=1.-smoothstep(.29,.50,length(p/box));
    alpha=f*fade*(.38+.55*position.z)*(.38+.62*gust)*(low?.68:1.);
    return;
   }
   float width=clamp(px,1.6,9.);
   gl_PointSize=min(18.,width+blur);
   aspect=gl_PointSize/width;
-  alpha=f*(1.-smoothstep(.27,.50,length(p/box)))*.78*min(1.,px*1.28)/sqrt(aspect);
+  alpha=f*fade*.78*min(1.,px*1.28)/sqrt(aspect);
  }`,fragmentShader:`
  #include <logdepthbuf_pars_fragment>
  uniform float exposure;
